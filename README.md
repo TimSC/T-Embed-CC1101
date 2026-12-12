@@ -35,9 +35,11 @@ pio device monitor --port /dev/ttyACM0 --baud 115200
 
 ## Use the thermostat
 
-1. Open **Thermostat** from the factory main menu. The cyan screen shows the current temperature and relative humidity.
-2. Turn the dial to show the orange target screen. Keep turning to adjust the target in **0.5 °C** steps. The display returns to the current temperature after **five seconds** without dial input.
+1. Open **Thermostat** from the factory main menu to see the current temperature and relative humidity. The current reading is orange while the thermostat calls for heat and light blue otherwise.
+2. Turn the dial to show the green target temperature. Keep turning to adjust the target in **0.5 °C** steps. The display returns to the current temperature after **five seconds** without dial input.
 3. Press the center of the dial (**BOOT**) to open settings. Use **USER** to go back. Settings include the RF address, maximum duty-cycle setting, and **Radio TX** toggle.
+
+Open **Thermostat → Settings → Screen** to set the idle dimming delay and brightness. The default is **30 seconds** at **25%** backlight level. Turn the dial or press either button to restore full brightness. Dimming keeps the thermostat and networking running.
 
 The target defaults to **20 °C**. The thermostat requests heat at **0.5 °C below** the target and cancels it at **0.5 °C above** the target. The target, jumper selection, and duty-cycle setting survive a restart.
 
@@ -59,12 +61,12 @@ If the budget is full, the thermostat holds only the latest requested heat state
 | --- | --- |
 | [`examples/factory/page_thermostat.h`](examples/factory/page_thermostat.h) | Thermostat UI, setpoint, and heat-request logic |
 | [`examples/factory/sht41.h`](examples/factory/sht41.h) | Shared SHT41 measurement code |
-| [`examples/factory/page_salus.h`](examples/factory/page_salus.h) | Salus test page and thermostat transmit adapter |
+| [`examples/factory/salus_tx.h`](examples/factory/salus_tx.h) | Salus frame construction and thermostat transmit adapter |
 | [`SalusRT300RF.md`](SalusRT300RF.md) | Protocol findings and receiver diagnostics |
 
 ## Wi-Fi
 
-Open **WiFi** in the factory menu to see the current connection status, network, IP address, and signal strength. Choose **Connect to network** to scan and open **Select Network**. Turn the dial to highlight your network and press it to select. For a secured network, turn the dial to cycle through spaces, lowercase and uppercase letters, digits, and symbols. Press **BOOT** to move forward or **USER** to move back. **USER** on the first character returns to the network list. The screen shows the password with the current character underlined. Hold **BOOT** for two seconds to finish. Spaces at the end are trimmed. Open networks go straight to the profile picker. Select one of the two slots and press the dial to save it in ESP32 Preferences.
+Open **Thermostat**, press the dial for **Thermostat Settings**, and select **WiFi settings** to see the current connection status, network, IP address, and signal strength. Choose **Connect to network** to scan and open **Select Network**. Turn the dial to highlight your network and press it to select. For a secured network, turn the dial to cycle through spaces, lowercase and uppercase letters, digits, and symbols. Press **BOOT** to move forward or **USER** to move back. **USER** on the first character returns to the network list. The screen shows the password with the current character underlined. Hold **BOOT** for two seconds to finish. Spaces at the end are trimmed. Open networks go straight to the profile picker. Select one of the two slots and press the dial to save it in ESP32 Preferences.
 
 Use **Forget profile** to remove a saved network, or **Enable/disable profile** to control whether the firmware uses it for automatic connections. Disabling a profile keeps its credentials.
 

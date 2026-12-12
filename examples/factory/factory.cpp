@@ -49,18 +49,16 @@ namespace page_mic     { void init(); void update(); void render(); void deinit(
 namespace page_nfc     { void init(); void update(); void render(); void deinit(); bool probeHardware(String& reason); }
 namespace page_nrf24   { void init(); void update(); void render(); void deinit(); bool probeHardware(String& reason); }
 namespace page_sd      { void init(); void update(); void render(); void deinit(); }
-namespace page_wifi    { void init(); void update(); void render(); void deinit(); }
 namespace page_ble     { void init(); void update(); void render(); void deinit(); }
 namespace page_tft     { void init(); void update(); void render(); void deinit(); }
 namespace page_ws2812  { void init(); void update(); void render(); void deinit(); }
 namespace page_setting { void init(); void update(); void render(); void deinit(); }
-namespace page_sht41   { void init(); void update(); void render(); void deinit(); }
-namespace page_salus   { void init(); void update(); void render(); void deinit(); }
 
 namespace page_thermostat { void init(); void tick(); void update(); void render(); void deinit(); bool radioInUse(); }
 
 enum class PageId : uint8_t {
     MainMenu = 0,
+    Thermostat,
     Battery,
     CC1101,
     IR,
@@ -68,14 +66,10 @@ enum class PageId : uint8_t {
     NFC,
     Nrf24,
     SD,
-    WiFi,
     BLE,
     TFT,
     WS2812,
     Setting,
-    Sht41,
-    Salus,
-    Thermostat,
     kCount,
 };
 
@@ -100,6 +94,8 @@ enum class AutoSleepPreset : uint8_t {
 struct FactorySettings {
     uint8_t rotation = 3;
     AutoSleepPreset autoSleepPreset = AutoSleepPreset::Off;
+    uint8_t dimDelay = 2;
+    uint8_t dimLevel = 1;
 };
 
 struct Btn {
@@ -332,6 +328,7 @@ bool gMainMenuCanvasReady = false;
 uint32_t gMainMenuLastDrawMs = 0;
 
 static const PageDescriptor kPages[] = {
+    { "Thermostat",    page_thermostat::init, page_thermostat::update, page_thermostat::render, page_thermostat::deinit },
     { "Battery / PMU", page_battery::init, page_battery::update, page_battery::render, page_battery::deinit },
     { "CC1101 Radio",  page_cc1101::init,  page_cc1101::update,  page_cc1101::render,  page_cc1101::deinit  },
     { "IR TX/RX",      page_ir::init,      page_ir::update,      page_ir::render,      page_ir::deinit      },
@@ -339,14 +336,10 @@ static const PageDescriptor kPages[] = {
     { "PN532 NFC",     page_nfc::init,     page_nfc::update,     page_nfc::render,     page_nfc::deinit     },
     { "nRF24 Tx/Rx",   page_nrf24::init,   page_nrf24::update,   page_nrf24::render,   page_nrf24::deinit   },
     { "SD Card",       page_sd::init,      page_sd::update,      page_sd::render,      page_sd::deinit      },
-    { "WiFi",          page_wifi::init,    page_wifi::update,    page_wifi::render,    page_wifi::deinit    },
     { "BLE UART",      page_ble::init,     page_ble::update,     page_ble::render,     page_ble::deinit     },
     { "TFT Display",   page_tft::init,     page_tft::update,     page_tft::render,     page_tft::deinit     },
     { "WS2812 LEDs",   page_ws2812::init,  page_ws2812::update,  page_ws2812::render,  page_ws2812::deinit  },
     { "Settings",      page_setting::init, page_setting::update, page_setting::render, page_setting::deinit },
-    { "SHT41 Sensor",  page_sht41::init,   page_sht41::update,   page_sht41::render,   page_sht41::deinit   },
-    { "Salus Dry Run", page_salus::init,   page_salus::update,   page_salus::render,   page_salus::deinit   },
-    { "Thermostat",    page_thermostat::init, page_thermostat::update, page_thermostat::render, page_thermostat::deinit },
 };
 
 constexpr uint8_t  kEncA = ENCODER_INA;
@@ -354,7 +347,12 @@ constexpr uint8_t  kEncB = ENCODER_INB;
 constexpr uint32_t kDebounceMs = 20;
 constexpr uint8_t  kRotationLandscape = 3;
 constexpr uint8_t  kRotationReverseLandscape = 1;
-constexpr uint32_t kMinDimLeadMs = 10000;
+constexpr bool kDeepSleepEnabled = false;
+constexpr uint8_t kBacklightFull = 16;
+constexpr uint32_t kDimDelaysMs[] = {0, 15000, 30000, 60000, 120000, 300000};
+constexpr uint8_t kDimLevels[] = {2, 4, 8};
+constexpr char kPrefDimDelayKey[] = "dimDelay";
+constexpr char kPrefDimLevelKey[] = "dimLevel";
 constexpr char kPrefsNamespace[] = "factory";
 constexpr char kPrefRotationKey[] = "rotation";
 constexpr char kPrefAutoSleepKey[] = "autosleep";
@@ -439,6 +437,14 @@ void loadFactorySettings()
     gSettings.rotation = normalizeRotation(gPrefs.getUChar(kPrefRotationKey, kRotationLandscape));
     gSettings.autoSleepPreset = normalizeAutoSleepPreset(
         gPrefs.getUChar(kPrefAutoSleepKey, static_cast<uint8_t>(AutoSleepPreset::Off)));
+    const auto dimDelay = gPrefs.getUChar(kPrefDimDelayKey, gSettings.dimDelay);
+    const auto dimLevel = gPrefs.getUChar(kPrefDimLevelKey, gSettings.dimLevel);
+    if (dimDelay < sizeof(kDimDelaysMs) / sizeof(kDimDelaysMs[0])) {
+        gSettings.dimDelay = dimDelay;
+    }
+    if (dimLevel < sizeof(kDimLevels) / sizeof(kDimLevels[0])) {
+        gSettings.dimLevel = dimLevel;
+    }
 }
 
 void saveRotationSetting()
@@ -455,9 +461,36 @@ void saveAutoSleepSetting()
     }
 }
 
-void setBacklightBrightness(const uint8_t value)
+void setBacklightBrightness(const uint8_t level)
 {
-    digitalWrite(DISPLAY_BL, value == 0 ? LOW : HIGH);
+    static uint8_t current = 0;
+    static portMUX_TYPE pulseMux = portMUX_INITIALIZER_UNLOCKED;
+    if (level == 0) {
+        digitalWrite(DISPLAY_BL, LOW);
+        current = 0;
+        return;
+    }
+    if (current == 0) {
+        // Reset the AW9364 counter even if the TFT library enabled the backlight.
+        digitalWrite(DISPLAY_BL, LOW);
+        delayMicroseconds(3000);
+        digitalWrite(DISPLAY_BL, HIGH);
+        delayMicroseconds(30);
+        current = kBacklightFull;
+    }
+    const uint8_t pulses = (kBacklightFull + current - level) % kBacklightFull;
+    if (pulses) {
+        // An interrupted low pulse could be interpreted as shutdown.
+        portENTER_CRITICAL(&pulseMux);
+        for (uint8_t i = 0; i < pulses; ++i) {
+            digitalWrite(DISPLAY_BL, LOW);
+            delayMicroseconds(2);
+            digitalWrite(DISPLAY_BL, HIGH);
+            delayMicroseconds(2);
+        }
+        portEXIT_CRITICAL(&pulseMux);
+    }
+    current = level;
 }
 
 void noteUserActivity()
@@ -465,7 +498,7 @@ void noteUserActivity()
     g.lastUserInputMs = millis();
     if (g.backlightDimmed) {
         g.backlightDimmed = false;
-        setBacklightBrightness(255);
+        setBacklightBrightness(kBacklightFull);
     }
 }
 
@@ -498,16 +531,7 @@ uint32_t autoSleepTimeoutMs()
 
 uint32_t autoDimTimeoutMs()
 {
-    const uint32_t sleepMs = autoSleepTimeoutMs();
-    if (sleepMs == 0) {
-        return 0;
-    }
-
-    uint32_t dimMs = (sleepMs * 2UL) / 3UL;
-    if ((sleepMs - dimMs) < kMinDimLeadMs) {
-        dimMs = sleepMs > kMinDimLeadMs ? sleepMs - kMinDimLeadMs : sleepMs / 2UL;
-    }
-    return dimMs;
+    return kDimDelaysMs[gSettings.dimDelay];
 }
 
 String currentRotationLabel()
@@ -517,12 +541,28 @@ String currentRotationLabel()
 
 String autoSleepPresetLabel()
 {
-    return formatDurationLabel(autoSleepTimeoutMs());
+    return kDeepSleepEnabled ? formatDurationLabel(autoSleepTimeoutMs()) : String("Disabled");
 }
 
 String autoDimTimeoutLabel()
 {
     return formatDurationLabel(autoDimTimeoutMs());
+}
+
+void cycleScreenSetting(const bool delaySetting)
+{
+    if (delaySetting) {
+        gSettings.dimDelay = (gSettings.dimDelay + 1) % (sizeof(kDimDelaysMs) / sizeof(kDimDelaysMs[0]));
+        if (gPrefsReady) {
+            gPrefs.putUChar(kPrefDimDelayKey, gSettings.dimDelay);
+        }
+    } else {
+        gSettings.dimLevel = (gSettings.dimLevel + 1) % (sizeof(kDimLevels) / sizeof(kDimLevels[0]));
+        if (gPrefsReady) {
+            gPrefs.putUChar(kPrefDimLevelKey, gSettings.dimLevel);
+        }
+    }
+    noteUserActivity();
 }
 
 bool isMenuAlertActive()
@@ -615,7 +655,7 @@ void requestExitSubPage()
 
 void requestSystemSleep()
 {
-    if (!page_thermostat::radioInUse()) {
+    if (kDeepSleepEnabled && !page_thermostat::radioInUse()) {
         g.systemSleepRequested = true;
     }
 }
@@ -765,18 +805,14 @@ void trackUserActivity()
 
 void handleIdlePowerState()
 {
-    const uint32_t sleepMs = autoSleepTimeoutMs();
-    if (sleepMs == 0) {
-        return;
-    }
-
     const uint32_t idleMs = millis() - g.lastUserInputMs;
     const uint32_t dimMs = autoDimTimeoutMs();
     if (!g.backlightDimmed && dimMs > 0 && idleMs >= dimMs) {
         g.backlightDimmed = true;
-        setBacklightBrightness(1);
+        setBacklightBrightness(kDimLevels[gSettings.dimLevel]);
     }
-    if (idleMs >= sleepMs) {
+    const uint32_t sleepMs = autoSleepTimeoutMs();
+    if (kDeepSleepEnabled && sleepMs > 0 && idleMs >= sleepMs) {
         requestSystemSleep();
     }
 }
@@ -844,7 +880,7 @@ void enterMainMenu()
 
 bool probeOptionalSubPage(const PageId id)
 {
-    if ((id == PageId::CC1101 || id == PageId::Salus) && page_thermostat::radioInUse()) {
+    if (id == PageId::CC1101 && page_thermostat::radioInUse()) {
         showMenuAlert("CC1101 in use", "Disable Thermostat Radio TX first.");
         return false;
     }
@@ -948,12 +984,11 @@ void enterSystemSleepNow()
 #include "page_nfc.h"
 #include "page_nrf24.h"
 #include "page_sd.h"
-#include "page_sht41.h"
-#include "page_salus.h"
+#include "salus_tx.h"
+#include "page_wifi.h"
 #include "page_thermostat.h"
 #include "page_ws2812.h"
 #include "page_setting.h"
-#include "page_wifi.h"
 #include "page_ble.h"
 #undef tft
 
@@ -1002,7 +1037,7 @@ void setup()
     tft.setRotation(gSettings.rotation);
     tft.fillScreen(TFT_BLACK);
     board_spi_deselect_all();
-    setBacklightBrightness(255);
+    setBacklightBrightness(kBacklightFull);
 
     noteUserActivity();
     g.encLast = g.encRaw;

@@ -77,12 +77,15 @@ void drawDetail()
             tft.drawString("BOOT toggles 1 / 3", 130, 116, 1);
             break;
         case Focus::SleepNow:
-            tft.drawString("SLEEP", 130, 74, 4);
+            tft.drawString(kDeepSleepEnabled ? "SLEEP" : "Disabled", 130, 74, 4);
             tft.setTextColor(kUiMuted, kUiPanel);
-            tft.drawString(page_thermostat::radioInUse() ? "Thermostat radio active" : "Wake with USER key", 130, 116, 1);
+            if (kDeepSleepEnabled) {
+                tft.drawString(page_thermostat::radioInUse() ? "Thermostat radio active" : "Wake with USER key",
+                               130, 116, 1);
+            }
             break;
         case Focus::AutoOff:
-            tft.drawString(autoSleepPresetLabel(), 130, 70, 4);
+            tft.drawString(kDeepSleepEnabled ? autoSleepPresetLabel() : String("Sleep disabled"), 130, 70, 2);
             tft.setTextColor(TFT_YELLOW, kUiPanel);
             tft.drawString(String("Dim: ") + autoDimTimeoutLabel(), 130, 112, 1);
             break;
@@ -132,7 +135,9 @@ void update()
                 requestSystemSleep();
                 break;
             case Focus::AutoOff:
-                cycleAutoSleepPreset();
+                if (kDeepSleepEnabled) {
+                    cycleAutoSleepPreset();
+                }
                 screenDirty = true;
                 break;
             case Focus::Back:

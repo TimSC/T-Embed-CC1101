@@ -736,7 +736,7 @@ void init()
     Serial.println(F("[WiFi] Manage saved profiles with wifi list, wifi set 1|2, or wifi clear 1|2."));
 }
 
-void update()
+bool update()
 {
     const int32_t delta = takeEncoderDelta(encSnapshot);
     const bool press = takeEncoderButton();
@@ -751,8 +751,7 @@ void update()
             screenDirty = true;
         }
         if (user || (press && menuCursor == 3)) {
-            requestExitSubPage();
-            return;
+            return true;
         }
         if (press) {
             setupError = nullptr;
@@ -768,6 +767,7 @@ void update()
         }
     }
     pollSerial();
+    return false;
 }
 
 void tick()

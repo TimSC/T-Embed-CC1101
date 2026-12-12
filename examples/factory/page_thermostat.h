@@ -5,7 +5,7 @@
 
 namespace page_thermostat {
 namespace {
-enum class View : uint8_t { Current, Target, Settings, Address, DutyCycle, Mqtt };
+enum class View : uint8_t { Current, Target, Settings, Address, DutyCycle, Wifi, Mqtt, Screen };
 enum class SendResult : uint8_t { NotAttempted, Sent, Failed };
 enum class PendingTx : uint8_t { None, On, Off };
 
@@ -18,7 +18,7 @@ constexpr uint32_t kSampleIntervalMs = 1000;
 constexpr uint32_t kTargetDisplayMs = 5000;
 constexpr uint32_t kTxNoticeMs = 2000;
 constexpr uint8_t kJumperCount = 5;
-constexpr uint8_t kDefaultOpenJumpers = page_salus::kThermostatOpenJumpers;
+constexpr uint8_t kDefaultOpenJumpers = salus_tx::kThermostatOpenJumpers;
 constexpr uint8_t kDefaultDutyCycle = 1;
 constexpr uint32_t kRadioRetryIntervalMs = 60000;
 constexpr uint32_t kRadioRefreshMs = 600000;
@@ -138,7 +138,7 @@ void serviceRadio()
         return;
     }
 
-    const auto result = page_salus::sendThermostatHeatRequest(requestOn, openJumpers,
+    const auto result = salus_tx::sendThermostatHeatRequest(requestOn, openJumpers,
                                                             !requestOn && mayHaveRequestedHeat);
     if (result == page_cc1101::TxResult::BudgetFull) {
         const auto next = requestOn ? PendingTx::On : PendingTx::Off;
@@ -291,6 +291,16 @@ bool radioInUse()
 
 void update()
 {
+    if (view == View::Wifi) {
+        if (page_wifi::update()) {
+            page_wifi::deinit();
+            encSnapshot = g.encRaw;
+            view = View::Settings;
+            cursor = 3;
+            dirty = true;
+        }
+        return;
+    }
     const int32_t delta = takeEncoderDelta(encSnapshot);
     const bool press = takeEncoderButton();
     const bool back = takeUserButton();
@@ -331,13 +341,13 @@ void update()
     if (view == View::Mqtt) {
         if (mqtt_settings_ui::update(delta, press, back, dirty)) {
             view = View::Settings;
-            cursor = 3;
+            cursor = 4;
             dirty = true;
         }
         return;
     }
 
-    const uint8_t backRow = view == View::Settings ? 4 :
+    const uint8_t backRow = view == View::Settings ? 6 : view == View::Screen ? 2 :
         view == View::DutyCycle ? kDutyCycleCount : kJumperCount;
     if (delta != 0) {
         const int32_t count = backRow + 1;
@@ -349,12 +359,14 @@ void update()
         if (view == View::Settings) {
             view = View::Current;
         } else {
-            cursor = view == View::DutyCycle ? 1 : 0;
+            cursor = view == View::Screen ? 5 : view == View::DutyCycle ? 1 : 0;
             view = View::Settings;
         }
         dirty = true;
     } else if (press) {
-        if (view == View::Address) {
+        if (view == View::Screen) {
+            cycleScreenSetting(cursor == 0);
+        } else if (view == View::Address) {
             openJumpers ^= 1U << cursor;
         } else if (view == View::DutyCycle) {
             dutyCycle = cursor;
@@ -373,9 +385,15 @@ void update()
                 cursor = dutyCycle;
             }
         } else if (cursor == 3) {
+            view = View::Wifi;
+            page_wifi::init();
+        } else if (cursor == 4) {
             view = View::Mqtt;
             cursor = 0;
             mqtt_settings_ui::init();
+        } else if (cursor == 5) {
+            view = View::Screen;
+            cursor = 0;
         } else if (radioInUse()) {
             (void)stopRadio();
         } else {
@@ -391,6 +409,10 @@ void update()
 
 void render()
 {
+    if (view == View::Wifi) {
+        page_wifi::render();
+        return;
+    }
     if (!dirty) {
         return;
     }
@@ -404,7 +426,8 @@ void render()
     if (view == View::Current || view == View::Target) {
         const bool editing = view == View::Target;
         const bool showSensorError = !editing && sampleError != nullptr;
-        const uint16_t temperatureColor = editing || showSensorError ? TFT_ORANGE : TFT_CYAN;
+        const uint16_t currentColor = heatRequested || showSensorError ? TFT_ORANGE : TFT_CYAN;
+        const uint16_t temperatureColor = editing ? TFT_GREEN : currentColor;
         drawPageHeader("Thermostat", temperatureColor);
         gSubPageGfx.setTextColor(temperatureColor, kUiBg);
         gSubPageGfx.drawCentreString(editing ? "Target temperature" : "Room temperature", center, 37, 2);
@@ -444,18 +467,30 @@ void render()
         drawPageHeader("Thermostat Settings", TFT_CYAN);
         char label[40];
         snprintf(label, sizeof(label), "Max duty cycle  %s", kDutyCycleLabels[dutyCycle]);
-        drawRow("Channel (RF address)", 0, 30, 23);
-        drawRow(label, 1, 57, 23);
+        drawRow("Channel (RF address)", 0, 27, 17);
+        drawRow(label, 1, 46, 17);
         const char* radioLabel = radioEnabled
             ? (lastSend == SendResult::NotAttempted && sampleError != nullptr ? "Radio TX  Waiting for sensor" : "Radio TX  Enabled")
             : (mayHaveRequestedHeat ? "Radio TX  Stopping" : "Radio TX  Disabled");
-        drawRow(radioLabel, 2, 84, 23);
-        drawRow("MQTT settings", 3, 111, 23);
+        drawRow(radioLabel, 2, 65, 17);
+        drawRow("WiFi settings", 3, 84, 17);
+        drawRow("MQTT settings", 4, 103, 17);
+        drawRow("Screen", 5, 122, 17);
         if (radioMessage != nullptr) {
             gSubPageGfx.setTextColor(TFT_ORANGE, kUiBg);
-            gSubPageGfx.drawString(radioMessage, 10, 139, 1);
+            gSubPageGfx.drawString(radioMessage, 10, 142, 1);
         }
-        drawPageFooter("TURN=select  PRESS=action  USER=back", cursor == 4);
+        drawPageFooter("TURN=select  PRESS=action  USER=back", cursor == 6);
+    } else if (view == View::Screen) {
+        drawPageHeader("Screen", TFT_CYAN);
+        const String delayLabel = String("Dim after: ") + autoDimTimeoutLabel();
+        const unsigned level = kDimLevels[gSettings.dimLevel];
+        const String levelLabel = String("Dim brightness: ") + ((100U * level + kBacklightFull / 2) / kBacklightFull) + "%";
+        drawRow(delayLabel.c_str(), 0, 38, 28);
+        drawRow(levelLabel.c_str(), 1, 74, 28);
+        gSubPageGfx.setTextColor(kUiMuted, kUiBg);
+        gSubPageGfx.drawString("Turn the dial or press a button to brighten", 10, 122, 1);
+        drawPageFooter("TURN=select  PRESS=change  USER=back", cursor == 2);
     } else if (view == View::Mqtt) {
         mqtt_settings_ui::draw();
     } else if (view == View::Address) {
@@ -486,6 +521,9 @@ void render()
 
 void deinit()
 {
+    if (view == View::Wifi) {
+        page_wifi::deinit();
+    }
     target = activeTarget;
     saveSettings();
     txNotice = {};

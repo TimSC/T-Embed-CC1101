@@ -35,6 +35,7 @@ struct MainMenuInsight {
 };
 
 static constexpr MainMenuInsight kMainMenuInsights[] = {
+    {"Room temperature", "Target and setup"},
     {"Gauge and PMU",   "Charge and USB"},
     {"SPI and RF path", "Packet and RSSI"},
     {"IR TX and RX",    "Preset carrier"},
@@ -42,14 +43,10 @@ static constexpr MainMenuInsight kMainMenuInsights[] = {
     {"PN532 detect",    "UID and state"},
     {"2.4 GHz radio",   "Burst and RX"},
     {"Mount and files", "Read/write test"},
-    {"Scan AP list",    "Signal detail"},
     {"BLE UART",        "Pair and echo"},
     {"Color preview",   "Brightness step"},
     {"Pixels and demo", "Colors and motion"},
     {"Rotation sleep",  "Info and timer"},
-    {"Temperature",     "Humidity"},
-    {"Heat request",    "Jumper address"},
-    {"Room temperature", "Target and setup"},
 };
 static_assert(sizeof(kMainMenuInsights) / sizeof(kMainMenuInsights[0]) == kPageCount,
               "Each main menu page needs a preview");
