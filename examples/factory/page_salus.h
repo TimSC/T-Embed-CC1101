@@ -3,9 +3,10 @@
 namespace page_salus {
 namespace {
 constexpr uint8_t kJumperCount = 5;
-constexpr const char* kActions[] = {"Send ON", "Send OFF", "Select address", "Enable radio TX"};
+constexpr const char* kActions[] = {"Send ON", "Send OFF", "Select address", "Enable radio TX", "TX settings"};
 constexpr uint8_t kAddressAction = 2;
 constexpr uint8_t kRadioTxAction = 3;
+constexpr uint8_t kTxSettingsAction = 4;
 constexpr uint8_t kMainBack = sizeof(kActions) / sizeof(kActions[0]);
 
 // Frame layout documented in SalusRT300RF.md: a 24-bit 0xAAAAAA preamble, then
@@ -18,9 +19,23 @@ constexpr uint8_t kSalusHeatOff = 0x02;
 constexpr uint8_t kSalusPayloadBytes = 6;
 constexpr uint8_t kSalusPreambleBits = 24;
 
+// TX modulation settings, tunable from the device (SalusRT300RF.md defaults).
+constexpr float kSalusTxFreqMHz = 868.286f;
+constexpr uint16_t kSalusTxBaudChoices[] = {600, 1200, 1600, 2400, 3200, 4800};
+constexpr uint8_t kSalusTxBaudCount = sizeof(kSalusTxBaudChoices) / sizeof(kSalusTxBaudChoices[0]);
+constexpr uint8_t kSalusTxBaudDefault = 3;  // 2400
+constexpr float kSalusTxDevDefaultKHz = 20.0f;  // 20 kHz verified working against the boiler
+constexpr float kSalusTxDevMinKHz = 2.0f;
+constexpr float kSalusTxDevMaxKHz = 80.0f;
+constexpr uint8_t kTxParamCount = 2;
+
 uint8_t openJumpers = 0;
 bool heatOn = true;
 bool radioTxEnabled = false;
+bool txSettings = false;
+uint8_t txFocus = 0;
+float txDevKHz = kSalusTxDevDefaultKHz;
+uint8_t txBaudIndex = kSalusTxBaudDefault;
 uint8_t focus = 0;
 bool selectingAddress = false;
 bool screenDirty = true;
@@ -88,10 +103,9 @@ void formatSalusFrameBits(const uint8_t (&payload)[kSalusPayloadBytes],
     out[pos] = '\0';
 }
 
-void drawRow(const char* label, const uint8_t row, const int16_t x,
+void drawRow(const char* label, const bool selected, const int16_t x,
              const int16_t y, const int16_t width, const int16_t height)
 {
-    const bool selected = focus == row;
     const uint16_t bg = selected ? TFT_CYAN : kUiCard;
     gSubPageGfx.fillRoundRect(x, y, width, height, 5, bg);
     gSubPageGfx.drawRoundRect(x, y, width, height, 5, selected ? TFT_CYAN : kUiEdge);
@@ -104,6 +118,8 @@ void init()
 {
     focus = 0;
     selectingAddress = false;
+    txSettings = false;
+    txFocus = 0;
     screenDirty = true;
     encSnapshot = g.encRaw;
     heatOn = true;
@@ -113,21 +129,44 @@ void init()
 
 void update()
 {
-    const uint8_t back = selectingAddress ? kJumperCount : kMainBack;
     const int32_t delta = takeEncoderDelta(encSnapshot);
     if (delta != 0) {
-        const int32_t itemCount = back + 1;
-        focus = (focus + delta % itemCount + itemCount) % itemCount;
-        screenDirty = true;
+        if (txSettings) {
+            if (txFocus == 0) {
+                const float next = txDevKHz + static_cast<float>(delta);
+                txDevKHz = next < kSalusTxDevMinKHz ? kSalusTxDevMinKHz
+                          : (next > kSalusTxDevMaxKHz ? kSalusTxDevMaxKHz : next);
+            } else {
+                const int32_t index =
+                    static_cast<int32_t>(txBaudIndex) + delta % kSalusTxBaudCount;
+                txBaudIndex = static_cast<uint8_t>((index % kSalusTxBaudCount) + kSalusTxBaudCount) % kSalusTxBaudCount;
+            }
+            screenDirty = true;
+        } else {
+            const uint8_t back = selectingAddress ? kJumperCount : kMainBack;
+            const int32_t itemCount = back + 1;
+            focus = (focus + delta % itemCount + itemCount) % itemCount;
+            screenDirty = true;
+        }
     }
 
     const bool userBack = takeUserButton();
     const bool activate = takeEncoderButton();
+    if (txSettings) {
+        if (userBack) {
+            txSettings = false;
+            focus = kTxSettingsAction;
+        } else if (activate) {
+            txFocus = 1 - txFocus;
+        }
+        screenDirty = true;
+        return;
+    }
     if (!userBack && !activate) {
         return;
     }
 
-    if (userBack || focus == back) {
+    if (userBack || focus == kMainBack) {
         if (selectingAddress) {
             selectingAddress = false;
             focus = kAddressAction;
@@ -143,6 +182,9 @@ void update()
         radioTxEnabled = !radioTxEnabled;
         snprintf(lastAction, sizeof(lastAction), radioTxEnabled ? "Radio TX enabled" : "Radio TX disabled");
         Serial.printf("[Salus] %s\n", lastAction);
+    } else if (focus == kTxSettingsAction) {
+        txSettings = true;
+        txFocus = 0;
     } else {
         heatOn = focus == 0;
         char pattern[kJumperCount + 1];
@@ -162,11 +204,14 @@ void update()
             for (uint8_t i = 0; i < kSalusPayloadBytes; ++i) {
                 airBytes[i + 1] = payload[i];
             }
-            const bool sent = page_cc1101::sendSalusFrame(airBytes, sizeof(airBytes));
+            const float baudKbps = static_cast<float>(kSalusTxBaudChoices[txBaudIndex]) / 1000.0f;
+            const bool sent = page_cc1101::sendSalusFrame(airBytes, sizeof(airBytes),
+                                                          kSalusTxFreqMHz, baudKbps, txDevKHz);
             snprintf(lastAction, sizeof(lastAction), "%s %s%s", heat, payloadHex,
                      sent ? "" : " TX-FAIL");
-            Serial.printf("[Salus] Heat %s, jumpers=%s. Payload %s, frame bits %s. %s\n",
-                          heat, pattern, payloadHex, frameBits, sent ? "RF sent." : "RF send failed.");
+            Serial.printf("[Salus] Heat %s, jumpers=%s. Payload %s, frame bits %s. %.3f MHz %g kbps %g kHz dev. %s\n",
+                          heat, pattern, payloadHex, frameBits, kSalusTxFreqMHz, baudKbps,
+                          txDevKHz, sent ? "RF sent." : "RF send failed.");
         } else {
             snprintf(lastAction, sizeof(lastAction), "%s %s", heat, payloadHex);
             Serial.printf("[Salus dry run] Heat %s, jumpers=%s. Payload %s. Frame bits %s. No RF sent.\n",
@@ -185,21 +230,30 @@ void render()
     board_prepare_display();
     gSubPageGfx.beginFrame();
     gSubPageGfx.fillScreen(kUiBg);
-    drawPageHeader(selectingAddress ? "Salus Address" : "Salus Dry Run", TFT_CYAN);
+    drawPageHeader(txSettings ? "Salus TX settings" : (selectingAddress ? "Salus Address" : "Salus Dry Run"),
+                   TFT_CYAN);
 
     char pattern[kJumperCount + 1];
     formatJumpers(openJumpers, pattern);
-    if (selectingAddress) {
+    if (txSettings) {
+        char row[28];
+        snprintf(row, sizeof(row), "Deviation  %d kHz", static_cast<int>(txDevKHz));
+        drawRow(row, txFocus == 0, 8, 60, gSubPageGfx.width() - 16, 21);
+        snprintf(row, sizeof(row), "Baud rate  %u",
+                 static_cast<unsigned>(kSalusTxBaudChoices[txBaudIndex]));
+        drawRow(row, txFocus == 1, 8, 90, gSubPageGfx.width() - 16, 21);
+        drawPageFooter("TURN=adjust  PRESS=switch row  USER=back", false);
+    } else if (selectingAddress) {
         for (uint8_t i = 0; i < kJumperCount; ++i) {
             char row[28];
             snprintf(row, sizeof(row), "Jumper %u   %s", static_cast<unsigned>(i + 1),
                      pattern[i] == '1' ? "Connected (1)" : "Open (0)");
-            drawRow(row, i, 8, 29 + 24 * i, gSubPageGfx.width() - 16, 21);
+            drawRow(row, focus == i, 8, 29 + 24 * i, gSubPageGfx.width() - 16, 21);
         }
         drawPageFooter("TURN=select  PRESS=toggle  USER=back", focus == kJumperCount);
     } else {
         for (uint8_t i = 0; i < kMainBack; ++i) {
-            drawRow(kActions[i], i, 8, 36 + 25 * i, 122, 21);
+            drawRow(kActions[i], focus == i, 8, 36 + 25 * i, 122, 21);
         }
         const int16_t panelWidth = gSubPageGfx.width() - 146;
         gSubPageGfx.fillRoundRect(138, 36, panelWidth, 96, 6, kUiPanel);

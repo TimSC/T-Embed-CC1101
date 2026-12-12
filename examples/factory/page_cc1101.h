@@ -103,10 +103,6 @@ constexpr FreqChoice kFskFreqChoices[] = {
 };
 constexpr uint8_t kFskFreqChoiceCount = sizeof(kFskFreqChoices) / sizeof(kFskFreqChoices[0]);
 constexpr uint8_t kDefaultFskFreqIndex = 3;
-// Fixed modulation settings for Salus frame TX (see SalusRT300RF.md).
-constexpr float kSalusTxFreqMHz = 868.286f;
-constexpr float kSalusTxBitRateKbps = 2.4f;
-constexpr float kSalusTxDeviationKHz = 10.0f;
 constexpr size_t kFskTimingCapacity = 256;
 constexpr uint16_t kDiagnosticCapacity = 4096;
 constexpr uint16_t kDiagnosticHistoryEdges = 128;
@@ -1785,8 +1781,10 @@ bool probeHardware(String& reason)
 // Transmits raw Salus frame bytes. The CC1101 prepends the sync word during
 // TX, so the sync word is set to 0xAAAA and airBytes carries the third
 // preamble byte followed by the payload. The packet-mode sync word is
-// restored afterwards.
-bool sendSalusFrame(const uint8_t* airBytes, uint8_t length)
+// restored afterwards. Modulation settings come from the caller so the
+// Salus menu can tune them on the device.
+bool sendSalusFrame(const uint8_t* airBytes, uint8_t length, float freqMHz,
+                    float baudKbps, float devKHz)
 {
     if (!radioReady) {
         radioReady = initRadio();
@@ -1809,15 +1807,17 @@ bool sendSalusFrame(const uint8_t* airBytes, uint8_t length)
     }
 
     board_spi_deselect_all();
-    if (radio.setFrequency(kSalusTxFreqMHz) != RADIOLIB_ERR_NONE ||
+    if (radio.setFrequency(freqMHz) != RADIOLIB_ERR_NONE ||
         radio.setOOK(false) != RADIOLIB_ERR_NONE ||
-        radio.setBitRate(kSalusTxBitRateKbps) != RADIOLIB_ERR_NONE ||
-        radio.setFrequencyDeviation(kSalusTxDeviationKHz) != RADIOLIB_ERR_NONE ||
+        radio.setBitRate(baudKbps) != RADIOLIB_ERR_NONE ||
+        radio.setFrequencyDeviation(devKHz) != RADIOLIB_ERR_NONE ||
         radio.setSyncWord(0xAA, 0xAA) != RADIOLIB_ERR_NONE) {
         Serial.println(F("[CC1101] Salus TX setup failed."));
         return false;
     }
 
+    Serial.printf("[CC1101] Salus TX cfg: %.3f MHz, %g kbps, %g kHz dev\n",
+                  freqMHz, baudKbps, devKHz);
     Serial.print(F("[CC1101] Salus TX -> AAAA "));
     for (uint8_t i = 0; i < length; ++i) {
         Serial.printf("%02X", airBytes[i]);

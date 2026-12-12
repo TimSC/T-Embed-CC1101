@@ -56,6 +56,8 @@ sniff-fsk-clock
 
 This selects **868.286 MHz**, an **81.3 kHz** receive filter, and a **2,400-baud** radio setting. The **10 kHz** deviation request programmed **9.521 kHz** on the CC1101. That is the receiver’s expected deviation. The transmitter’s actual deviation was not measured.
 
+A later on-air test of the T-Embed transmit path showed the boiler accepts frames transmitted with a **20 kHz** deviation setting, while **10 kHz** was not accepted. The Salus TX default deviation is **20 kHz**; the value remains adjustable from the device under **TX settings**.
+
 Change the thermostat setpoint to request heat and then cancel it, and keep the two captures labeled. Each capture prints a summary followed by `FSK_BITS offset=… bits=…` rows. Concatenate the rows by offset within each summary. The diagnostic re-arms after printing. Send `rx` to stop.
 
 ## Timing and receiver observations
