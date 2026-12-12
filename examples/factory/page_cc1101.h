@@ -1802,6 +1802,12 @@ bool sendSalusFrame(const uint8_t* airBytes, uint8_t length)
     radio.clearPacketSentAction();
     (void)radio.finishReceive();
 
+    // 868 MHz uses a different RF path than the packet-mode frequencies.
+    if (!setRfPathForFrequencyIndex(k868MHzRfPath)) {
+        Serial.println(F("[CC1101] RF path switch failed for Salus TX."));
+        return false;
+    }
+
     board_spi_deselect_all();
     if (radio.setFrequency(kSalusTxFreqMHz) != RADIOLIB_ERR_NONE ||
         radio.setOOK(false) != RADIOLIB_ERR_NONE ||
@@ -1819,17 +1825,31 @@ bool sendSalusFrame(const uint8_t* airBytes, uint8_t length)
     }
     Serial.println();
 
-    const int state = radio.transmit(airBytes, length);
+    // The real thermostat repeats its burst roughly every 50 ms; repeat the
+    // frame a few times so the boiler receiver has multiple chances to latch.
+    constexpr uint8_t kSalusTxRepeats = 3;
+    int state = RADIOLIB_ERR_NONE;
+    for (uint8_t i = 0; i < kSalusTxRepeats; ++i) {
+        state = radio.transmit(airBytes, length);
+        if (state != RADIOLIB_ERR_NONE) {
+            Serial.print(F("[CC1101] Salus TX failed, code "));
+            Serial.println(state);
+            break;
+        }
+        if (i + 1 < kSalusTxRepeats) {
+            delay(20);
+        }
+    }
     if (state == RADIOLIB_ERR_NONE) {
-        Serial.println(F("[CC1101] Salus TX success."));
+        Serial.print(F("[CC1101] Salus TX success, "));
+        Serial.print(kSalusTxRepeats);
+        Serial.println(F(" repeats."));
         triggerLedEffect(LedEffect::TxFlash);
-    } else {
-        Serial.print(F("[CC1101] Salus TX failed, code "));
-        Serial.println(state);
     }
 
     (void)radio.setSyncWord(kSyncWordHigh, kSyncWordLow);
     (void)radio.standby();
+    (void)setRfPathForFrequencyIndex(currentFreqIndex);
     board_spi_deselect_all();
     return state == RADIOLIB_ERR_NONE;
 }
