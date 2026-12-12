@@ -103,6 +103,10 @@ constexpr FreqChoice kFskFreqChoices[] = {
 };
 constexpr uint8_t kFskFreqChoiceCount = sizeof(kFskFreqChoices) / sizeof(kFskFreqChoices[0]);
 constexpr uint8_t kDefaultFskFreqIndex = 3;
+// Fixed modulation settings for Salus frame TX (see SalusRT300RF.md).
+constexpr float kSalusTxFreqMHz = 868.286f;
+constexpr float kSalusTxBitRateKbps = 2.4f;
+constexpr float kSalusTxDeviationKHz = 10.0f;
 constexpr size_t kFskTimingCapacity = 256;
 constexpr uint16_t kDiagnosticCapacity = 4096;
 constexpr uint16_t kDiagnosticHistoryEdges = 128;
@@ -1776,6 +1780,58 @@ bool probeHardware(String& reason)
         reason = "Optional module missing or SPI comm failed";
     }
     return ok;
+}
+
+// Transmits raw Salus frame bytes. The CC1101 prepends the sync word during
+// TX, so the sync word is set to 0xAAAA and airBytes carries the third
+// preamble byte followed by the payload. The packet-mode sync word is
+// restored afterwards.
+bool sendSalusFrame(const uint8_t* airBytes, uint8_t length)
+{
+    if (!radioReady) {
+        radioReady = initRadio();
+        if (!radioReady) {
+            Serial.println(F("[CC1101] Radio init failed for Salus TX."));
+            return false;
+        }
+    }
+
+    detachInterrupt(digitalPinToInterrupt(BOARD_LORA_IO0));
+    detachInterrupt(digitalPinToInterrupt(BOARD_LORA_IO2));
+    radio.clearPacketReceivedAction();
+    radio.clearPacketSentAction();
+    (void)radio.finishReceive();
+
+    board_spi_deselect_all();
+    if (radio.setFrequency(kSalusTxFreqMHz) != RADIOLIB_ERR_NONE ||
+        radio.setOOK(false) != RADIOLIB_ERR_NONE ||
+        radio.setBitRate(kSalusTxBitRateKbps) != RADIOLIB_ERR_NONE ||
+        radio.setFrequencyDeviation(kSalusTxDeviationKHz) != RADIOLIB_ERR_NONE ||
+        radio.setSyncWord(0xAA, 0xAA) != RADIOLIB_ERR_NONE) {
+        Serial.println(F("[CC1101] Salus TX setup failed."));
+        return false;
+    }
+
+    Serial.print(F("[CC1101] Salus TX -> AAAA "));
+    for (uint8_t i = 0; i < length; ++i) {
+        Serial.printf("%02X", airBytes[i]);
+        Serial.print(i + 1 == length ? "" : " ");
+    }
+    Serial.println();
+
+    const int state = radio.transmit(airBytes, length);
+    if (state == RADIOLIB_ERR_NONE) {
+        Serial.println(F("[CC1101] Salus TX success."));
+        triggerLedEffect(LedEffect::TxFlash);
+    } else {
+        Serial.print(F("[CC1101] Salus TX failed, code "));
+        Serial.println(state);
+    }
+
+    (void)radio.setSyncWord(kSyncWordHigh, kSyncWordLow);
+    (void)radio.standby();
+    board_spi_deselect_all();
+    return state == RADIOLIB_ERR_NONE;
 }
 
 }  // namespace page_cc1101

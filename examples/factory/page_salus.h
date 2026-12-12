@@ -8,12 +8,24 @@ constexpr uint8_t kAddressAction = 2;
 constexpr uint8_t kRadioTxAction = 3;
 constexpr uint8_t kMainBack = sizeof(kActions) / sizeof(kActions[0]);
 
+// Frame layout documented in SalusRT300RF.md: a 24-bit 0xAAAAAA preamble, then
+// the payload MSB first as 2D D4 <addr> <heat> <addr|heat> 5A.
+constexpr uint8_t kSalusIdByte0 = 0x2D;
+constexpr uint8_t kSalusIdByte1 = 0xD4;
+constexpr uint8_t kSalusTailByte = 0x5A;
+constexpr uint8_t kSalusHeatOn = 0x01;
+constexpr uint8_t kSalusHeatOff = 0x02;
+constexpr uint8_t kSalusPayloadBytes = 6;
+constexpr uint8_t kSalusPreambleBits = 24;
+
 uint8_t openJumpers = 0;
+bool heatOn = true;
+bool radioTxEnabled = false;
 uint8_t focus = 0;
 bool selectingAddress = false;
 bool screenDirty = true;
 int32_t encSnapshot = 0;
-char lastAction[28] = "No test run yet";
+char lastAction[32] = "No test run yet";
 
 void formatJumpers(const uint8_t mask, char (&pattern)[kJumperCount + 1])
 {
@@ -21,6 +33,59 @@ void formatJumpers(const uint8_t mask, char (&pattern)[kJumperCount + 1])
         pattern[i] = (mask & (1U << i)) ? '0' : '1';
     }
     pattern[kJumperCount] = '\0';
+}
+
+// An open jumper sets a bit in the third payload byte: jumper 1 open gives
+// 0x80 down to jumper 5 open giving 0x08 (SalusRT300RF.md jumper table).
+uint8_t salusAddressByte(const uint8_t openMask)
+{
+    uint8_t addr = 0;
+    for (uint8_t i = 0; i < kJumperCount; ++i) {
+        if (openMask & (1U << i)) {
+            addr |= 1U << (kJumperCount + 2 - i);
+        }
+    }
+    return addr;
+}
+
+void buildSalusPayload(const uint8_t openMask, const bool on,
+                       uint8_t (&payload)[kSalusPayloadBytes])
+{
+    const uint8_t addr = salusAddressByte(openMask);
+    const uint8_t heat = on ? kSalusHeatOn : kSalusHeatOff;
+    payload[0] = kSalusIdByte0;
+    payload[1] = kSalusIdByte1;
+    payload[2] = addr;
+    payload[3] = heat;
+    payload[4] = addr | heat;
+    payload[5] = kSalusTailByte;
+}
+
+void formatPayloadHex(const uint8_t (&payload)[kSalusPayloadBytes],
+                      char (&out)[3 * kSalusPayloadBytes + 1])
+{
+    snprintf(out, 3, "%02X", payload[0]);
+    for (uint8_t i = 1; i < kSalusPayloadBytes; ++i) {
+        // The separator overwrites the previous byte's NUL terminator.
+        snprintf(out + 3 * i - 1, 4, " %02X", payload[i]);
+    }
+    out[3 * kSalusPayloadBytes] = '\0';
+}
+
+// The 0xAAAAAA preamble followed by the payload, MSB first, as on the wire.
+void formatSalusFrameBits(const uint8_t (&payload)[kSalusPayloadBytes],
+                          char (&out)[kSalusPreambleBits + 8 * kSalusPayloadBytes + 1])
+{
+    uint8_t pos = 0;
+    for (uint8_t i = 0; i < kSalusPreambleBits; ++i) {
+        out[pos++] = (i % 2 == 0) ? '1' : '0';
+    }
+    for (uint8_t byte = 0; byte < kSalusPayloadBytes; ++byte) {
+        for (int8_t bit = 7; bit >= 0; --bit) {
+            out[pos++] = (payload[byte] >> bit) & 1 ? '1' : '0';
+        }
+    }
+    out[pos] = '\0';
 }
 
 void drawRow(const char* label, const uint8_t row, const int16_t x,
@@ -41,6 +106,8 @@ void init()
     selectingAddress = false;
     screenDirty = true;
     encSnapshot = g.encRaw;
+    heatOn = true;
+    radioTxEnabled = false;
     snprintf(lastAction, sizeof(lastAction), "No test run yet");
 }
 
@@ -73,13 +140,38 @@ void update()
         selectingAddress = true;
         focus = 0;
     } else if (focus == kRadioTxAction) {
-        snprintf(lastAction, sizeof(lastAction), "Radio TX unavailable");
+        radioTxEnabled = !radioTxEnabled;
+        snprintf(lastAction, sizeof(lastAction), radioTxEnabled ? "Radio TX enabled" : "Radio TX disabled");
+        Serial.printf("[Salus] %s\n", lastAction);
     } else {
+        heatOn = focus == 0;
         char pattern[kJumperCount + 1];
         formatJumpers(openJumpers, pattern);
-        const char* heat = focus == 0 ? "ON" : "OFF";
-        snprintf(lastAction, sizeof(lastAction), "%s at %s", heat, pattern);
-        Serial.printf("[Salus dry run] Heat %s, jumpers=%s. No RF sent.\n", heat, pattern);
+        const char* heat = heatOn ? "ON" : "OFF";
+        uint8_t payload[kSalusPayloadBytes];
+        buildSalusPayload(openJumpers, heatOn, payload);
+        char payloadHex[3 * kSalusPayloadBytes + 1];
+        formatPayloadHex(payload, payloadHex);
+        char frameBits[kSalusPreambleBits + 8 * kSalusPayloadBytes + 1];
+        formatSalusFrameBits(payload, frameBits);
+        if (radioTxEnabled) {
+            // The CC1101 sync word provides the first two preamble bytes, so
+            // the FIFO only carries the third preamble byte plus the payload.
+            uint8_t airBytes[kSalusPayloadBytes + 1];
+            airBytes[0] = 0xAA;
+            for (uint8_t i = 0; i < kSalusPayloadBytes; ++i) {
+                airBytes[i + 1] = payload[i];
+            }
+            const bool sent = page_cc1101::sendSalusFrame(airBytes, sizeof(airBytes));
+            snprintf(lastAction, sizeof(lastAction), "%s %s%s", heat, payloadHex,
+                     sent ? "" : " TX-FAIL");
+            Serial.printf("[Salus] Heat %s, jumpers=%s. Payload %s, frame bits %s. %s\n",
+                          heat, pattern, payloadHex, frameBits, sent ? "RF sent." : "RF send failed.");
+        } else {
+            snprintf(lastAction, sizeof(lastAction), "%s %s", heat, payloadHex);
+            Serial.printf("[Salus dry run] Heat %s, jumpers=%s. Payload %s. Frame bits %s. No RF sent.\n",
+                          heat, pattern, payloadHex, frameBits);
+        }
     }
     screenDirty = true;
 }
@@ -115,9 +207,14 @@ void render()
         gSubPageGfx.drawString("JUMPERS 1-5", 146, 46, 1);
         gSubPageGfx.setTextColor(TFT_WHITE, kUiPanel);
         gSubPageGfx.drawString(pattern, 146, 61, 4);
+        uint8_t payload[kSalusPayloadBytes];
+        buildSalusPayload(openJumpers, heatOn, payload);
+        char payloadHex[3 * kSalusPayloadBytes + 1];
+        formatPayloadHex(payload, payloadHex);
         gSubPageGfx.drawString(lastAction, 146, 95, 1);
+        gSubPageGfx.drawString(payloadHex, 146, 107, 1);
         gSubPageGfx.setTextColor(TFT_CYAN, kUiPanel);
-        gSubPageGfx.drawString("Simulation only", 146, 113, 1);
+        gSubPageGfx.drawString(radioTxEnabled ? "Radio TX enabled" : "Simulation only", 146, 120, 1);
         drawPageFooter("TURN=select  PRESS=test  USER=back", focus == kMainBack);
     }
 

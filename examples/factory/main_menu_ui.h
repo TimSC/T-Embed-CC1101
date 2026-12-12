@@ -34,7 +34,7 @@ struct MainMenuInsight {
     const char* line2;
 };
 
-static const MainMenuInsight kMainMenuInsights[kPageCount] = {
+static constexpr MainMenuInsight kMainMenuInsights[] = {
     {"Gauge and PMU",   "Charge and USB"},
     {"SPI and RF path", "Packet and RSSI"},
     {"IR TX and RX",    "Preset carrier"},
@@ -44,10 +44,14 @@ static const MainMenuInsight kMainMenuInsights[kPageCount] = {
     {"Mount and files", "Read/write test"},
     {"Scan AP list",    "Signal detail"},
     {"BLE UART",        "Pair and echo"},
-    {"Pixels and demo", "Colors and motion"},
     {"Color preview",   "Brightness step"},
+    {"Pixels and demo", "Colors and motion"},
     {"Rotation sleep",  "Info and timer"},
+    {"Temperature",     "Humidity"},
+    {"Heat request",    "Jumper address"},
 };
+static_assert(sizeof(kMainMenuInsights) / sizeof(kMainMenuInsights[0]) == kPageCount,
+              "Each main menu page needs a preview");
 
 uint8_t selectedMenuIndex()
 {
