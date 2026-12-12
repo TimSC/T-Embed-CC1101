@@ -1,5 +1,5 @@
 # T-Embed-CC1101 引脚映射（V1.0 / 2026-06-23）
-> 本文根据 `hardware/T-Embed-CC1101 V1.0 24-07-29.pdf`、`README.md`、`README_CN.md`、`examples/factory_test/utilities.h`、`docs/README_img/image-2.png` 整理。
+> 本文根据 `hardware/T-Embed-CC1101 V1.0 24-07-29.pdf`、`README-device.md`、`README_CN.md`、`examples/factory_test/utilities.h`、`docs/README_img/image-2.png` 整理。
 > 仓库里的部分宏名沿用了旧命名：`BOARD_LORA_*` 实际对应板载 `CC1101`，`BOARD_PN532_*` 对应板载 `PN532`。
 > 需要先说明：当前仓库里有两处定义不完全一致。其一是个别示例把 I2C `SDA/SCL` 写反；其二是 LCD `RST` 在原理图与软件配置之间存在歧义。文中会单独标注。
 
@@ -12,7 +12,7 @@
 | 主 SPI SCK | `BOARD_SPI_SCK` | GPIO11 | 原理图 Page 2/3/4，`examples/factory_test/utilities.h` | LCD、TF、PN532、CC1101、外接 nRF24 共用 |
 | 主 SPI MOSI | `BOARD_SPI_MOSI` | GPIO9 | 原理图 Page 2/3/4，`examples/factory_test/utilities.h` | 同上 |
 | 主 SPI MISO | `BOARD_SPI_MISO` | GPIO10 | 原理图 Page 2/3/4，`examples/factory_test/utilities.h` | 同上 |
-| 开关 3.3 V 使能 | `BOARD_PWR_EN` | GPIO15 | 原理图 Page 1/2，`README.md`，`examples/factory_test/utilities.h` | 控制开关电源域 `VCC3V3`；仓库示例注释明确写到会给 CC1101 与 WS2812/LED 上电 |
+| 开关 3.3 V 使能 | `BOARD_PWR_EN` | GPIO15 | 原理图 Page 1/2，`README-device.md`，`examples/factory_test/utilities.h` | 控制开关电源域 `VCC3V3`；仓库示例注释明确写到会给 CC1101 与 WS2812/LED 上电 |
 | USB D- | `BOARD_USB_DM` | GPIO19 | 原理图 Page 1/2 | Type-C 直连 ESP32-S3 USB |
 | USB D+ | `BOARD_USB_DP` | GPIO20 | 原理图 Page 1/2 | Type-C 直连 ESP32-S3 USB |
 | 串口调试 TX | `BOARD_UART0_TXD` | `U0TXD` / GPIO43 | 原理图 Page 2，`docs/README_img/image-2.png` | 外接接口图片标成 `TXD: 43`；扩展 nRF24 示例中也把这脚复用为 `CE` |
@@ -22,7 +22,7 @@
 
 | 功能 | 建议名 | GPIO/映射 | 来源 | 备注 |
 | --- | --- | --- | --- | --- |
-| 用户按键 | `BOARD_USER_KEY` | GPIO6 | 原理图 Page 2，`README.md`，`examples/factory_test/utilities.h` | 独立按键 |
+| 用户按键 | `BOARD_USER_KEY` | GPIO6 | 原理图 Page 2，`README-device.md`，`examples/factory_test/utilities.h` | 独立按键 |
 | 编码器 A 相 | `ENCODER_INA` | GPIO4 | 原理图 Page 2/4，`examples/factory_test/utilities.h` | 旋钮编码器 A 相 |
 | 编码器 B 相 | `ENCODER_INB` | GPIO5 | 原理图 Page 2/4，`examples/factory_test/utilities.h` | 旋钮编码器 B 相 |
 | 编码器按压 / BOOT | `ENCODER_KEY` | GPIO0 | 原理图 Page 2/4，`examples/factory_test/utilities.h` | 既是编码器按键又是启动脚，低电平会影响下载/启动模式 |
@@ -120,9 +120,9 @@ CC1101 频段切换在仓库示例里约定如下：
 
 | 设备 | 地址 | 来源 | 备注 |
 | --- | --- | --- | --- |
-| PN532 | `0x24` | `README.md`，`examples/factory_test/utilities.h` | NFC |
-| BQ27220 | `0x55` | 原理图 Page 1，`README.md`，`examples/factory_test/utilities.h` | 电量计 |
-| BQ25896 | `0x6B` | 原理图 Page 1，`README.md`，`examples/factory_test/utilities.h` | 充电管理 |
+| PN532 | `0x24` | `README-device.md`，`examples/factory_test/utilities.h` | NFC |
+| BQ27220 | `0x55` | 原理图 Page 1，`README-device.md`，`examples/factory_test/utilities.h` | 电量计 |
+| BQ25896 | `0x6B` | 原理图 Page 1，`README-device.md`，`examples/factory_test/utilities.h` | 充电管理 |
 
 ## 11. 命名与风险提示
 

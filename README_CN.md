@@ -1,7 +1,7 @@
 
 <h1 align = "center">🌟T-Embed-CC1101🌟</h1>
 
-* [Switch to English](./README.md)
+* [Switch to English](./README-device.md)
 
 ![Build Status](https://github.com/Xinyuan-LilyGO/T-Embed-CC1101/actions/workflows/platformio.yml/badge.svg?event=push)
 

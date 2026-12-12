@@ -49,6 +49,7 @@ static constexpr MainMenuInsight kMainMenuInsights[] = {
     {"Rotation sleep",  "Info and timer"},
     {"Temperature",     "Humidity"},
     {"Heat request",    "Jumper address"},
+    {"Room temperature", "Target and setup"},
 };
 static_assert(sizeof(kMainMenuInsights) / sizeof(kMainMenuInsights[0]) == kPageCount,
               "Each main menu page needs a preview");

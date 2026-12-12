@@ -57,6 +57,8 @@ namespace page_setting { void init(); void update(); void render(); void deinit(
 namespace page_sht41   { void init(); void update(); void render(); void deinit(); }
 namespace page_salus   { void init(); void update(); void render(); void deinit(); }
 
+namespace page_thermostat { void init(); void tick(); void update(); void render(); void deinit(); bool radioInUse(); }
+
 enum class PageId : uint8_t {
     MainMenu = 0,
     Battery,
@@ -73,6 +75,7 @@ enum class PageId : uint8_t {
     Setting,
     Sht41,
     Salus,
+    Thermostat,
     kCount,
 };
 
@@ -335,6 +338,7 @@ static const PageDescriptor kPages[] = {
     { "Settings",      page_setting::init, page_setting::update, page_setting::render, page_setting::deinit },
     { "SHT41 Sensor",  page_sht41::init,   page_sht41::update,   page_sht41::render,   page_sht41::deinit   },
     { "Salus Dry Run", page_salus::init,   page_salus::update,   page_salus::render,   page_salus::deinit   },
+    { "Thermostat",    page_thermostat::init, page_thermostat::update, page_thermostat::render, page_thermostat::deinit },
 };
 
 constexpr uint8_t  kEncA = ENCODER_INA;
@@ -760,7 +764,7 @@ void handleIdlePowerState()
         g.backlightDimmed = true;
         setBacklightBrightness(1);
     }
-    if (idleMs >= sleepMs) {
+    if (idleMs >= sleepMs && !page_thermostat::radioInUse()) {
         requestSystemSleep();
     }
 }
@@ -930,6 +934,7 @@ void enterSystemSleepNow()
 #include "page_sd.h"
 #include "page_sht41.h"
 #include "page_salus.h"
+#include "page_thermostat.h"
 #include "page_ws2812.h"
 #include "page_setting.h"
 #include "page_wifi.h"
@@ -994,6 +999,7 @@ void loop()
     pollButton(g.encBtn);
     pollButton(g.usrBtn);
     trackUserActivity();
+    page_thermostat::tick();
 
     if (g.startupVisible) {
         page_startup::update();

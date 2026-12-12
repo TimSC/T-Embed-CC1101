@@ -1,8 +1,11 @@
 #pragma once
 
 namespace page_salus {
+constexpr uint8_t kThermostatOpenJumpers = 1U;  // 01111 in physical jumper order.
+
 namespace {
 constexpr uint8_t kJumperCount = 5;
+constexpr uint8_t kReservedAddress = 0;  // All five physical jumpers connected.
 constexpr const char* kActions[] = {"Send ON", "Send OFF", "Select address", "Enable radio TX", "TX settings"};
 constexpr uint8_t kAddressAction = 2;
 constexpr uint8_t kRadioTxAction = 3;
@@ -76,6 +79,14 @@ void buildSalusPayload(const uint8_t openMask, const bool on,
     payload[5] = kSalusTailByte;
 }
 
+bool sendHeatPayload(const uint8_t (&payload)[kSalusPayloadBytes], const float baudKbps,
+                     const float devKHz)
+{
+    uint8_t airBytes[kSalusPayloadBytes + 1] = {0xAA};
+    memcpy(airBytes + 1, payload, sizeof(payload));
+    return page_cc1101::sendSalusFrame(airBytes, sizeof(airBytes), kSalusTxFreqMHz, baudKbps, devKHz);
+}
+
 void formatPayloadHex(const uint8_t (&payload)[kSalusPayloadBytes],
                       char (&out)[3 * kSalusPayloadBytes + 1])
 {
@@ -113,6 +124,14 @@ void drawRow(const char* label, const bool selected, const int16_t x,
     gSubPageGfx.drawString(label, x + 8, y + (height - 8) / 2, 1);
 }
 }  // namespace
+
+bool sendThermostatHeatRequest(const bool on)
+{
+    uint8_t payload[kSalusPayloadBytes];
+    buildSalusPayload(kThermostatOpenJumpers, on, payload);
+    return sendHeatPayload(payload, kSalusTxBaudChoices[kSalusTxBaudDefault] / 1000.0f,
+                           kSalusTxDevDefaultKHz);
+}
 
 void init()
 {
@@ -175,12 +194,18 @@ void update()
         }
     } else if (selectingAddress) {
         openJumpers ^= 1U << focus;
+        radioTxEnabled = false;
     } else if (focus == kAddressAction) {
         selectingAddress = true;
         focus = 0;
     } else if (focus == kRadioTxAction) {
-        radioTxEnabled = !radioTxEnabled;
-        snprintf(lastAction, sizeof(lastAction), radioTxEnabled ? "Radio TX enabled" : "Radio TX disabled");
+        if (openJumpers == kReservedAddress) {
+            radioTxEnabled = false;
+            snprintf(lastAction, sizeof(lastAction), "Default address blocked");
+        } else {
+            radioTxEnabled = !radioTxEnabled;
+            snprintf(lastAction, sizeof(lastAction), radioTxEnabled ? "Radio TX enabled" : "Radio TX disabled");
+        }
         Serial.printf("[Salus] %s\n", lastAction);
     } else if (focus == kTxSettingsAction) {
         txSettings = true;
@@ -196,17 +221,9 @@ void update()
         formatPayloadHex(payload, payloadHex);
         char frameBits[kSalusPreambleBits + 8 * kSalusPayloadBytes + 1];
         formatSalusFrameBits(payload, frameBits);
-        if (radioTxEnabled) {
-            // The CC1101 sync word provides the first two preamble bytes, so
-            // the FIFO only carries the third preamble byte plus the payload.
-            uint8_t airBytes[kSalusPayloadBytes + 1];
-            airBytes[0] = 0xAA;
-            for (uint8_t i = 0; i < kSalusPayloadBytes; ++i) {
-                airBytes[i + 1] = payload[i];
-            }
+        if (radioTxEnabled && openJumpers != kReservedAddress) {
             const float baudKbps = static_cast<float>(kSalusTxBaudChoices[txBaudIndex]) / 1000.0f;
-            const bool sent = page_cc1101::sendSalusFrame(airBytes, sizeof(airBytes),
-                                                          kSalusTxFreqMHz, baudKbps, txDevKHz);
+            const bool sent = sendHeatPayload(payload, baudKbps, txDevKHz);
             snprintf(lastAction, sizeof(lastAction), "%s %s%s", heat, payloadHex,
                      sent ? "" : " TX-FAIL");
             Serial.printf("[Salus] Heat %s, jumpers=%s. Payload %s, frame bits %s. %.3f MHz %g kbps %g kHz dev. %s\n",

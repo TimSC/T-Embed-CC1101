@@ -1,6 +1,8 @@
 # Salus RT300RF receive protocol
 
-Clocked captures from one Salus RT300RF thermostat confirmed the preamble and heat request field described by the rtl_433 decoder. The decoder labels the first payload byte `id`. Changing the thermostat's RF address jumpers changed bits in the third byte while the first byte stayed fixed. The heat request indicates what the thermostat asked for. The boiler’s actual firing state is outside the scope of the capture. [rtl_433 SalusRT300RF configuration](https://github.com/merbanan/rtl_433/blob/master/conf/SalusRT300RF.conf)
+**The rtl_433 project's `SalusRT300RF.conf` was the basis for this work.** It provided the receive frequency, preamble, and field offsets that guided our capture and analysis. [rtl_433 SalusRT300RF configuration](https://github.com/merbanan/rtl_433/blob/master/conf/SalusRT300RF.conf)
+
+Clocked captures from one Salus RT300RF thermostat confirmed the published preamble and heat request field. The decoder labels the first payload byte `id`. Changing the thermostat's RF address jumpers changed bits in the third byte while the first byte stayed fixed. The heat request indicates what the thermostat asked for. The boiler’s actual firing state is outside the scope of the capture.
 
 ## Confirmed frame fields
 
