@@ -64,11 +64,13 @@ If the budget is full, the thermostat holds only the latest requested heat state
 
 ## Wi-Fi
 
-Open **WiFi** in the factory menu and press the dial to open **Select Network**. Turn the dial to highlight your network and press it to select. For a secured network, turn the dial to choose a character, press it to enter the character, and use **USER** to cycle through lowercase, uppercase, digits, symbols, and actions. In **Actions**, select **Done** to continue, **Delete last** to correct a character, or **Cancel** to return to the network list. Open networks go straight to the profile picker. Select one of the two slots and press the dial to save it in ESP32 Preferences.
+Open **WiFi** in the factory menu to see the current connection status, network, IP address, and signal strength. Choose **Connect to network** to scan and open **Select Network**. Turn the dial to highlight your network and press it to select. For a secured network, turn the dial to cycle through spaces, lowercase and uppercase letters, digits, and symbols. Press **BOOT** to move forward or **USER** to move back. **USER** on the first character returns to the network list. The screen shows the password with the current character underlined. Hold **BOOT** for two seconds to finish. Spaces at the end are trimmed. Open networks go straight to the profile picker. Select one of the two slots and press the dial to save it in ESP32 Preferences.
+
+Use **Forget profile** to remove a saved network, or **Enable/disable profile** to control whether the firmware uses it for automatic connections. Disabling a profile keeps its credentials.
 
 You can also set up a network from the USB serial monitor while the WiFi page is open. Type `wifi set 1`, then enter the SSID and password on separate lines when prompted. Send an empty password line for an open network.
 
-Use `wifi set 2` for a second network, `wifi list` to see saved SSIDs, or `wifi clear 1` / `wifi clear 2` to remove a profile. The connection runs in the background, reconnects at boot, and stays active when you leave the Wi-Fi page. Thermostat control continues locally. MQTT is not yet integrated.
+Use `wifi set 2` for a second network, `wifi list` to see saved SSIDs, or `wifi clear 1` / `wifi clear 2` to remove a profile. The connection runs in the background, tries enabled profiles directly at boot, and stays active when you leave the Wi-Fi page. The network list refreshes only when you request a scan. Thermostat control continues locally. MQTT is not yet integrated.
 
 ## Credits
 
