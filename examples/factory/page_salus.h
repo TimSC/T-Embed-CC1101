@@ -1,11 +1,10 @@
 #pragma once
 
 namespace page_salus {
-constexpr uint8_t kThermostatOpenJumpers = 1U;  // 01111 in physical jumper order.
+constexpr uint8_t kThermostatOpenJumpers = 0U;  // 11111: all jumpers connected.
 
 namespace {
 constexpr uint8_t kJumperCount = 5;
-constexpr uint8_t kReservedAddress = 0;  // All five physical jumpers connected.
 constexpr const char* kActions[] = {"Send ON", "Send OFF", "Select address", "Enable radio TX", "TX settings"};
 constexpr uint8_t kAddressAction = 2;
 constexpr uint8_t kRadioTxAction = 3;
@@ -125,10 +124,10 @@ void drawRow(const char* label, const bool selected, const int16_t x,
 }
 }  // namespace
 
-bool sendThermostatHeatRequest(const bool on)
+bool sendThermostatHeatRequest(const bool on, const uint8_t openMask)
 {
     uint8_t payload[kSalusPayloadBytes];
-    buildSalusPayload(kThermostatOpenJumpers, on, payload);
+    buildSalusPayload(openMask, on, payload);
     return sendHeatPayload(payload, kSalusTxBaudChoices[kSalusTxBaudDefault] / 1000.0f,
                            kSalusTxDevDefaultKHz);
 }
@@ -199,13 +198,8 @@ void update()
         selectingAddress = true;
         focus = 0;
     } else if (focus == kRadioTxAction) {
-        if (openJumpers == kReservedAddress) {
-            radioTxEnabled = false;
-            snprintf(lastAction, sizeof(lastAction), "Default address blocked");
-        } else {
-            radioTxEnabled = !radioTxEnabled;
-            snprintf(lastAction, sizeof(lastAction), radioTxEnabled ? "Radio TX enabled" : "Radio TX disabled");
-        }
+        radioTxEnabled = !radioTxEnabled;
+        snprintf(lastAction, sizeof(lastAction), radioTxEnabled ? "Radio TX enabled" : "Radio TX disabled");
         Serial.printf("[Salus] %s\n", lastAction);
     } else if (focus == kTxSettingsAction) {
         txSettings = true;
@@ -221,7 +215,7 @@ void update()
         formatPayloadHex(payload, payloadHex);
         char frameBits[kSalusPreambleBits + 8 * kSalusPayloadBytes + 1];
         formatSalusFrameBits(payload, frameBits);
-        if (radioTxEnabled && openJumpers != kReservedAddress) {
+        if (radioTxEnabled) {
             const float baudKbps = static_cast<float>(kSalusTxBaudChoices[txBaudIndex]) / 1000.0f;
             const bool sent = sendHeatPayload(payload, baudKbps, txDevKHz);
             snprintf(lastAction, sizeof(lastAction), "%s %s%s", heat, payloadHex,

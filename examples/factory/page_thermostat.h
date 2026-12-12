@@ -97,7 +97,7 @@ void serviceRadio()
     refreshRequested = false;
     lastRequestOn = requestOn;
     lastRequestMs = now;
-    const bool sent = page_salus::sendThermostatHeatRequest(requestOn);
+    const bool sent = page_salus::sendThermostatHeatRequest(requestOn, openJumpers);
     lastSend = sent ? SendResult::Sent : SendResult::Failed;
     mayHaveRequestedHeat = requestOn || (mayHaveRequestedHeat && !sent);
     radioMessage = sent ? nullptr : requestOn ? "ON send failed" : "OFF send failed; retry pending";
@@ -155,6 +155,7 @@ void init()
         samplingStarted = true;
         sample();
     }
+    updateDemand();
     view = View::Current;
     cursor = 0;
     encSnapshot = g.encRaw;
@@ -189,6 +190,11 @@ void update()
             return;
         }
         if (press) {
+            if (view == View::Target) {
+                // Leaving the target screen for settings discards the
+                // uncommitted edit; the stored target stays in force.
+                target = savedTarget;
+            }
             saveSettings();
             view = View::Settings;
             cursor = 0;
@@ -196,12 +202,15 @@ void update()
             if (view == View::Target) {
                 const int32_t bounded = constrain(delta, -60, 60);
                 target = constrain(target + bounded * kTargetStep, kMinTarget, kMaxTarget);
-                updateDemand();
+                // Demand is only committed when the target screen falls back
+                // to the current readings, not while the encoder is turning.
             }
             view = View::Target;
             lastTargetInputMs = millis();
         } else if (view == View::Target && millis() - lastTargetInputMs >= kTargetDisplayMs) {
             saveSettings();
+            updateDemand();
+            refreshRequested = true;
             view = View::Current;
         } else {
             return;
@@ -246,8 +255,6 @@ void update()
             }
         } else if (radioInUse()) {
             (void)stopRadio();
-        } else if (openJumpers != kDefaultOpenJumpers) {
-            radioMessage = "Select address 01111 for live TX";
         } else {
             radioEnabled = true;
             refreshRequested = true;
