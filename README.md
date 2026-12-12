@@ -47,6 +47,10 @@ The target defaults to **20 °C**. The thermostat requests heat at **0.5 °C bel
 
 Temperature sampling starts at boot and continues in the background while the device is awake. Radio TX is disabled by default. The firmware saves the enabled or disabled setting and, if enabled, resumes sending at **868.286 MHz** after the first valid sensor reading. It sends on demand changes and refreshes the current request every **10 minutes**, including while you browse the main menu. Disabling TX initiates an OFF request if heat may have been requested. The display reports the requested state. It has no feedback from the boiler confirming that the boiler fired.
 
+With Radio TX enabled, the first request after reboot is **OFF**. Before transmitting **ON**, the firmware saves the receiver address so that it can send **OFF** to the same address after a reset, even if Radio TX was disabled while an OFF request was pending. A sensor fault or stale reading gives OFF priority over new heat requests. Failed safety OFF attempts retry after five seconds, subject to the airtime budget. A 20-second loop watchdog reboots the LilyGO if the control loop stalls.
+
+The receiver does not acknowledge these commands. The LilyGO can attempt shutdown while its radio and power are available. Protection against loss of transmitter power, lost RF, or a stuck relay requires independent receiver or boiler-side protection.
+
 While Thermostat Radio TX is enabled or an OFF request is pending, the device stays awake and the CC1101 test pages are unavailable. Disable Thermostat Radio TX to use those pages or put the device to sleep.
 
 **Max duty cycle** offers **Off** and **1% through 5%**, with **1%** as the default. The CC1101 shares a rolling five-minute budget for sends in the 868.0–868.6 MHz band, including manual tests. The budget conservatively counts the time spent in each radio transmit call and leaves room for a thermostat OFF burst. **Off** disables throttling. The budget is held in RAM and starts empty at boot.

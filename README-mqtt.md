@@ -20,3 +20,5 @@ Select **Publishing** to enable it. The device remembers the settings and publis
 Subscribe to `<prefix>/#` to see all topics. Use availability to check whether the retained readings are current. The heating topic updates when the transmitted state changes. It has no retained value until the first successful transmission after boot. Boiler operation requires separate receiver feedback.
 
 MQTT setpoints use the same 5–35 °C range and 0.5 °C steps as the dial. Values within range are rounded to the nearest step, then saved and published on `target`. Changing the setpoint with the dial also updates `target` when the edit is committed. The thermostat ignores retained commands replayed at subscription time.
+
+An MQTT setpoint takes effect immediately. If the room-temperature screen is visible, it shows the new target for five seconds before returning to the room reading.

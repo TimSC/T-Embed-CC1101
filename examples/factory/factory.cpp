@@ -16,6 +16,7 @@
 #include <driver/i2s.h>
 #include <driver/rtc_io.h>
 #include <esp_sleep.h>
+#include <esp_task_wdt.h>
 #include <math.h>
 
 #define XPOWERS_CHIP_BQ25896
@@ -1013,7 +1014,16 @@ void setup()
     Wire.setTimeOut(20);
 
     loadFactorySettings();
-    page_thermostat::begin();
+    constexpr uint32_t kLoopWatchdogSeconds = 20;
+    bool watchdogReady = esp_task_wdt_init(kLoopWatchdogSeconds, true) == ESP_OK;
+    if (watchdogReady) {
+        enableLoopWDT();
+        watchdogReady = esp_task_wdt_status(nullptr) == ESP_OK;
+    }
+    if (!watchdogReady) {
+        Serial.println(F("[Thermostat] Watchdog unavailable; heat ON inhibited."));
+    }
+    page_thermostat::begin(watchdogReady);
     page_wifi::begin();
 
     g.encBtn.pin = ENCODER_KEY;

@@ -1839,8 +1839,7 @@ TxResult salusTxFailure()
 // Transmits raw Salus frame bytes. The CC1101 prepends the sync word during
 // TX, so the sync word is set to 0xAAAA and airBytes carries the third
 // preamble byte followed by the payload. The packet-mode sync word is
-// restored afterwards. Modulation settings come from the caller so the
-// Salus menu can tune them on the device.
+// restored afterwards. Modulation settings come from the caller.
 TxResult sendSalusFrame(const uint8_t* airBytes, uint8_t length, float freqMHz,
                         float baudKbps, float devKHz, const bool cancelHeat)
 {

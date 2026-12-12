@@ -15,12 +15,16 @@ constexpr uint16_t kMaxTarget = 350;
 constexpr int32_t kTargetStep = 5;
 constexpr float kHalfSwingC = 0.5f;
 constexpr uint32_t kSampleIntervalMs = 1000;
+constexpr uint32_t kSampleTimeoutMs = 3 * kSampleIntervalMs;
 constexpr uint32_t kTargetDisplayMs = 5000;
 constexpr uint32_t kTxNoticeMs = 2000;
 constexpr uint8_t kJumperCount = 5;
 constexpr uint8_t kDefaultOpenJumpers = salus_tx::kThermostatOpenJumpers;
 constexpr uint8_t kDefaultDutyCycle = 1;
 constexpr uint32_t kRadioRetryIntervalMs = 60000;
+constexpr uint32_t kOffRetryIntervalMs = 5000;
+constexpr uint8_t kNoHeatAddress = 0xFF;
+constexpr char kHeatAddressKey[] = "thermoHeatAddr";
 constexpr uint32_t kRadioRefreshMs = 600000;
 constexpr const char* kDutyCycleLabels[] = {"Off", "1%", "2%", "3%", "4%", "5%"};
 constexpr uint8_t kDutyCycleCount = sizeof(kDutyCycleLabels) / sizeof(kDutyCycleLabels[0]);
@@ -44,6 +48,11 @@ bool radioEnabled = false;
 bool savedRadioEnabled = false;
 bool radioDetected = false;
 bool mayHaveRequestedHeat = false;
+bool offRequired = false;
+bool heatWatchdogReady = false;
+uint8_t savedHeatAddress = kNoHeatAddress;
+bool heatRetryWaiting = false;
+uint32_t heatFailedAtMs = 0;
 bool lastRequestOn = false;
 SendResult lastSend = SendResult::NotAttempted;
 PendingTx pendingTx = PendingTx::None;
@@ -103,6 +112,28 @@ void sample()
     }
 }
 
+bool saveHeatAddress(const uint8_t address)
+{
+    if (savedHeatAddress == address) {
+        return true;
+    }
+    if (!gPrefsReady || gPrefs.putUChar(kHeatAddressKey, address) != sizeof(address)) {
+        return false;
+    }
+    savedHeatAddress = address;
+    return true;
+}
+
+void queueRadioRequest(const bool requestOn)
+{
+    const auto next = requestOn ? PendingTx::On : PendingTx::Off;
+    if (next != pendingTx) {
+        pendingTx = next;
+        radioMessage = requestOn ? "TX ON queued" : "TX OFF queued";
+        flashTxNotice(requestOn ? "TX ON held: airtime budget" : "TX OFF held: airtime budget", TFT_ORANGE);
+    }
+}
+
 void serviceRadio()
 {
     if (!radioEnabled && !mayHaveRequestedHeat) {
@@ -113,16 +144,18 @@ void serviceRadio()
         }
         return;
     }
-    // A saved enable setting may resume after reboot. Wait for the first valid reading.
-    if (lastSend == SendResult::NotAttempted && sampleError != nullptr) {
+    const uint32_t now = millis();
+    const bool safeToHeat = radioEnabled && heatRequested && sampleError == nullptr &&
+                            now - lastSampleMs < kSampleTimeoutMs && heatWatchdogReady;
+    offRequired |= mayHaveRequestedHeat && !safeToHeat;
+    const bool requestOn = safeToHeat && !offRequired;
+    if (requestOn && heatRetryWaiting && now - heatFailedAtMs < kRadioRetryIntervalMs) {
         return;
     }
-
-    const bool requestOn = radioEnabled && heatRequested;
-    const uint32_t now = millis();
     const uint32_t sinceAttempt = now - lastRequestMs;
     const bool sameRequest = requestOn == lastRequestOn;
-    if (!refreshRequested && lastSend == SendResult::Sent && sameRequest && sinceAttempt < kRadioRefreshMs) {
+    if (!offRequired && !refreshRequested && lastSend == SendResult::Sent &&
+        sameRequest && sinceAttempt < kRadioRefreshMs) {
         if (pendingTx != PendingTx::None) {
             pendingTx = PendingTx::None;
             radioMessage = nullptr;
@@ -130,7 +163,8 @@ void serviceRadio()
         }
         return;
     }
-    if (lastSend == SendResult::Failed && sameRequest && sinceAttempt < kRadioRetryIntervalMs) {
+    if (lastSend == SendResult::Failed && sameRequest &&
+        sinceAttempt < (offRequired ? kOffRetryIntervalMs : kRadioRetryIntervalMs)) {
         if (retryWaitNoticePending && txNotice.text == nullptr) {
             flashTxNotice("TX held: waiting to retry", TFT_ORANGE);
             retryWaitNoticePending = false;
@@ -138,15 +172,25 @@ void serviceRadio()
         return;
     }
 
-    const auto result = salus_tx::sendThermostatHeatRequest(requestOn, openJumpers,
-                                                            !requestOn && mayHaveRequestedHeat);
-    if (result == page_cc1101::TxResult::BudgetFull) {
-        const auto next = requestOn ? PendingTx::On : PendingTx::Off;
-        if (next != pendingTx) {
-            pendingTx = next;
-            radioMessage = requestOn ? "TX ON queued" : "TX OFF queued";
-            flashTxNotice(requestOn ? "TX ON held: airtime budget" : "TX OFF held: airtime budget", TFT_ORANGE);
+    if (requestOn && savedHeatAddress != openJumpers) {
+        if (!salus_tx::hasHeatAirtime()) {
+            queueRadioRequest(true);
+            return;
         }
+        // A reset can happen during the burst, so record the address before sending any ON frame.
+        if (!saveHeatAddress(openJumpers)) {
+            radioMessage = "TX ON blocked: could not save recovery address";
+            flashTxNotice(radioMessage, TFT_ORANGE);
+            lastSend = SendResult::Failed;
+            lastRequestOn = true;
+            lastRequestMs = now;
+            return;
+        }
+    }
+    const uint8_t address = savedHeatAddress == kNoHeatAddress ? openJumpers : savedHeatAddress;
+    const auto result = salus_tx::sendThermostatHeatRequest(requestOn, address, offRequired);
+    if (result == page_cc1101::TxResult::BudgetFull) {
+        queueRadioRequest(requestOn);
         return;
     }
 
@@ -157,7 +201,23 @@ void serviceRadio()
     const bool sent = result == page_cc1101::TxResult::Sent;
     radioDetected = result != page_cc1101::TxResult::RadioUnavailable;
     lastSend = sent ? SendResult::Sent : SendResult::Failed;
-    mayHaveRequestedHeat = requestOn || (mayHaveRequestedHeat && !sent);
+    if (requestOn) {
+        mayHaveRequestedHeat = true;
+        heatRetryWaiting = !sent;
+        heatFailedAtMs = now;
+        offRequired |= !sent;
+    } else if (sent) {
+        if (saveHeatAddress(kNoHeatAddress)) {
+            mayHaveRequestedHeat = false;
+            offRequired = false;
+        } else {
+            // Keep ON inhibited and retry clearing the recovery marker after another OFF burst.
+            lastSend = SendResult::Failed;
+            radioMessage = "TX OFF sent; recovery state not saved";
+            flashTxNotice(radioMessage, TFT_ORANGE);
+            return;
+        }
+    }
     radioMessage = sent ? nullptr : requestOn ? "ON send failed" : "OFF send failed; retry pending";
     retryWaitNoticePending = !sent;
     if (sent) {
@@ -220,8 +280,9 @@ void drawRow(const char* label, const uint8_t index, const int16_t y, const int1
 }
 }  // namespace
 
-void begin()
+void begin(const bool watchdogReady)
 {
+    heatWatchdogReady = watchdogReady;
     const uint8_t stored = gPrefsReady ? gPrefs.getUChar("thermoDuty", kDefaultDutyCycle) : kDefaultDutyCycle;
     dutyCycle = stored < kDutyCycleCount ? stored : kDefaultDutyCycle;
     savedDutyCycle = dutyCycle;
@@ -230,10 +291,17 @@ void begin()
         target = constrain(gPrefs.getUShort("thermoTarget", kDefaultTarget), kMinTarget, kMaxTarget);
         openJumpers = gPrefs.getUChar("thermoAddr", kDefaultOpenJumpers) & ((1U << kJumperCount) - 1U);
         radioEnabled = gPrefs.getBool("thermoTx", false);
+        const uint8_t storedHeatAddress = gPrefs.getUChar(kHeatAddressKey, kNoHeatAddress);
+        if (storedHeatAddress < (1U << kJumperCount)) {
+            savedHeatAddress = storedHeatAddress;
+        }
         savedTarget = target;
         savedOpenJumpers = openJumpers;
         savedRadioEnabled = radioEnabled;
     }
+    // Start with OFF for an enabled installation, including first boot after upgrading.
+    mayHaveRequestedHeat = radioEnabled || savedHeatAddress != kNoHeatAddress;
+    offRequired = mayHaveRequestedHeat;
     activeTarget = target;
     String reason;
     radioDetected = page_cc1101::probeHardware(reason);
@@ -256,6 +324,9 @@ void init()
 
 void tick()
 {
+    if (mayHaveRequestedHeat && millis() - lastSampleMs >= kSampleTimeoutMs) {
+        offRequired = true;
+    }
     if (txNotice.shown && millis() - txNotice.shownAtMs >= kTxNoticeMs) {
         txNotice = {};
         dirty = true;
@@ -266,8 +337,13 @@ void tick()
     float remoteTarget;
     if (thermostat_mqtt::takeTargetCommand(remoteTarget)) {
         if (remoteTarget >= kMinTarget / 10.0f && remoteTarget <= kMaxTarget / 10.0f) {
+            noteUserActivity();
             target = static_cast<uint16_t>(lroundf(remoteTarget * 10.0f / kTargetStep) * kTargetStep);
             applyTarget();
+            if (g.activePage == PageId::Thermostat && view == View::Current) {
+                view = View::Target;
+                lastTargetInputMs = millis();
+            }
             dirty = true;
         } else {
             Serial.println(F("[MQTT] Target rejected: outside thermostat range."));
@@ -329,7 +405,9 @@ void update()
             view = View::Target;
             lastTargetInputMs = millis();
         } else if (view == View::Target && millis() - lastTargetInputMs >= kTargetDisplayMs) {
-            applyTarget();
+            if (target != activeTarget) {
+                applyTarget();
+            }
             view = View::Current;
         } else {
             return;
