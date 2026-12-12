@@ -1,9 +1,13 @@
 #pragma once
 
 #include <atomic>
+#include <cmath>
+#include <cstdlib>
 #include <mqtt_client.h>
 
 namespace thermostat_mqtt {
+enum class HeatSignal : uint8_t { Unknown, Off, On };
+
 namespace {
 constexpr char kPrefsKey[] = "thermoMqtt";
 constexpr uint32_t kPublishMs = 30000;
@@ -18,25 +22,38 @@ struct Settings {
     uint8_t enabled;
 };
 
+struct PublishedState {
+    uint32_t session = 0;
+    uint32_t readingsMs = 0;
+    uint16_t target = 0;
+    HeatSignal heat = HeatSignal::Unknown;
+    bool readingsSent = false;
+    bool readingsAvailable = false;
+    bool targetSent = false;
+    bool heatSent = false;
+};
+
 Settings settings{};
 Settings draft{};
+PublishedState published;
 esp_mqtt_client_handle_t client = nullptr;
 std::atomic<bool> connected{false};
 std::atomic<uint32_t> session{0};
 std::atomic<int> publishedId{-1};
-uint32_t publishedSession = 0;
-uint32_t lastPublishedMs = 0;
+std::atomic<float> pendingTarget{-1.0f};
 uint32_t lastStartMs = 0;
 uint32_t retireStartedMs = 0;
 int retireId = -1;
 bool startFailed = false;
 bool restart = false;
-bool readingsAvailable = false;
 bool retiring = false;
 char defaultPrefix[32]{};
 char temperatureTopic[80]{};
 char humidityTopic[80]{};
 char availabilityTopic[80]{};
+char heatTopic[80]{};
+char targetTopic[80]{};
+char targetCommandTopic[80]{};
 
 enum class Input : uint8_t { Command, Uri, Prefix, Username, Password };
 Input input = Input::Command;
@@ -50,20 +67,51 @@ const char* topicPrefix()
     return settings.prefix[0] ? settings.prefix : defaultPrefix;
 }
 
+void receiveTarget(const esp_mqtt_event_t& event)
+{
+    char payload[24];
+    if (event.retain || event.current_data_offset != 0 || event.data_len != event.total_data_len ||
+        event.data_len <= 0 || event.data_len >= static_cast<int>(sizeof(payload)) ||
+        event.topic_len != static_cast<int>(strlen(targetCommandTopic)) ||
+        memcmp(event.topic, targetCommandTopic, event.topic_len) != 0 ||
+        memchr(event.data, '\0', event.data_len)) {
+        return;
+    }
+    memcpy(payload, event.data, event.data_len);
+    payload[event.data_len] = '\0';
+    if (strspn(payload, "0123456789.+- \t\r\n") != static_cast<size_t>(event.data_len)) {
+        return;
+    }
+    char* end = nullptr;
+    const float value = std::strtof(payload, &end);
+    if (end != payload && std::isfinite(value) && value >= 0.0f &&
+        end[strspn(end, " \t\r\n")] == '\0') {
+        pendingTarget = value;
+    }
+}
+
 void onEvent(void*, esp_event_base_t, int32_t eventId, void* data)
 {
     switch (eventId) {
         case MQTT_EVENT_CONNECTED:
             ++session;
             connected = true;
+            if (esp_mqtt_client_subscribe(static_cast<esp_mqtt_event_handle_t>(data)->client,
+                                          targetCommandTopic, 1) < 0) {
+                Serial.println(F("[MQTT] Could not subscribe to target commands."));
+            }
             Serial.println(F("[MQTT] Connected."));
             break;
         case MQTT_EVENT_DISCONNECTED:
             connected = false;
+            pendingTarget = -1.0f;
             Serial.println(F("[MQTT] Disconnected."));
             break;
         case MQTT_EVENT_PUBLISHED:
             publishedId = static_cast<esp_mqtt_event_handle_t>(data)->msg_id;
+            break;
+        case MQTT_EVENT_DATA:
+            receiveTarget(*static_cast<esp_mqtt_event_handle_t>(data));
             break;
         case MQTT_EVENT_ERROR: {
             const auto* error = static_cast<esp_mqtt_event_handle_t>(data)->error_handle;
@@ -83,11 +131,21 @@ int enqueue(const char* topic, const char* payload)
     return esp_mqtt_client_enqueue(client, topic, payload, 0, 1, true, true);
 }
 
+bool enqueueReading(const char* topic, const float value)
+{
+    char payload[16];
+    snprintf(payload, sizeof(payload), "%.1f", value);
+    return enqueue(topic, payload) >= 0;
+}
+
 bool startClient()
 {
     snprintf(temperatureTopic, sizeof(temperatureTopic), "%s/temperature", topicPrefix());
     snprintf(humidityTopic, sizeof(humidityTopic), "%s/humidity", topicPrefix());
     snprintf(availabilityTopic, sizeof(availabilityTopic), "%s/availability", topicPrefix());
+    snprintf(heatTopic, sizeof(heatTopic), "%s/heating", topicPrefix());
+    snprintf(targetTopic, sizeof(targetTopic), "%s/target", topicPrefix());
+    snprintf(targetCommandTopic, sizeof(targetCommandTopic), "%s/target/set", topicPrefix());
 
     esp_mqtt_client_config_t config{};
     config.uri = settings.uri;
@@ -128,6 +186,7 @@ void retireClient(const uint32_t now)
     esp_mqtt_client_destroy(client);
     client = nullptr;
     connected = false;
+    pendingTarget = -1.0f;
     retiring = false;
     restart = false;
     startFailed = false;
@@ -231,7 +290,16 @@ void begin()
     }
 }
 
-void tick(const float temperature, const float humidity, const bool valid)
+bool takeTargetCommand(float& target)
+{
+    if (!settings.enabled || restart || !connected || WiFi.status() != WL_CONNECTED) {
+        return false;
+    }
+    target = pendingTarget.exchange(-1.0f);
+    return target >= 0.0f;
+}
+
+void tick(const float temperature, const float humidity, const bool valid, const HeatSignal heat, const uint16_t target)
 {
     const uint32_t now = millis();
     if (client && (retiring || restart || !settings.enabled)) {
@@ -248,33 +316,46 @@ void tick(const float temperature, const float humidity, const bool valid)
         }
         return;
     }
-    const uint32_t currentSession = session.load();
-    if (!connected || esp_mqtt_client_get_outbox_size(client) != 0) {
+    if (!connected) {
         return;
     }
-    const bool newSession = currentSession != publishedSession;
-    if (!newSession && valid == readingsAvailable && (!valid || now - lastPublishedMs < kPublishMs)) {
+    const uint32_t currentSession = session.load();
+    if (currentSession != published.session) {
+        published = {};
+        published.session = currentSession;
+    }
+    const bool targetDue = !published.targetSent || target != published.target;
+    const bool heatDue = !published.heatSent || heat != published.heat;
+    const bool availabilityDue = !published.readingsSent || valid != published.readingsAvailable;
+    const bool readingsDue = availabilityDue || (valid && now - published.readingsMs >= kPublishMs);
+    if ((!targetDue && !heatDue && !readingsDue) || esp_mqtt_client_get_outbox_size(client) != 0) {
         return;
     }
 
-    if (valid) {
-        char value[16];
-        snprintf(value, sizeof(value), "%.1f", temperature);
-        if (enqueue(temperatureTopic, value) < 0) {
-            return;
-        }
-        snprintf(value, sizeof(value), "%.1f", humidity);
-        if (enqueue(humidityTopic, value) < 0) {
-            return;
+    if (targetDue && enqueueReading(targetTopic, target / 10.0f)) {
+        published.target = target;
+        published.targetSent = true;
+    }
+    if (heatDue) {
+        // Clear a previous boot's retained signal until this boot has sent one.
+        const char* payload = heat == HeatSignal::On ? "ON" : heat == HeatSignal::Off ? "OFF" : "";
+        if (enqueue(heatTopic, payload) >= 0) {
+            published.heat = heat;
+            published.heatSent = true;
         }
     }
-    if ((newSession || valid != readingsAvailable) &&
-        enqueue(availabilityTopic, valid ? "online" : "offline") < 0) {
+    if (!readingsDue) {
         return;
     }
-    publishedSession = currentSession;
-    readingsAvailable = valid;
-    lastPublishedMs = now;
+    if (valid && (!enqueueReading(temperatureTopic, temperature) || !enqueueReading(humidityTopic, humidity))) {
+        return;
+    }
+    if (availabilityDue && enqueue(availabilityTopic, valid ? "online" : "offline") < 0) {
+        return;
+    }
+    published.readingsSent = true;
+    published.readingsAvailable = valid;
+    published.readingsMs = now;
 }
 
 const char* status()

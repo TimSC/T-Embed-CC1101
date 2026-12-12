@@ -39,8 +39,6 @@ struct Network {
     bool secured;
 };
 
-constexpr char kPasswordChars[] =
-    R"chars( abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!"#$%&'()*+,-./:;<=>?@[\]^_`{|}~)chars";
 constexpr size_t kPasswordCapacity = sizeof(Profile::password) - 1;
 constexpr uint32_t kPasswordHoldMs = 2000;
 
@@ -479,9 +477,9 @@ void updatePassword(const int32_t delta, const bool press, const bool user)
     char* password = menuProfile.password;
     if (delta) {
         const char current = password[passwordCursor] ? password[passwordCursor] : ' ';
-        const char* letter = strchr(kPasswordChars, current);
-        const size_t index = letter ? letter - kPasswordChars : 0;
-        password[passwordCursor] = kPasswordChars[moveSelection(index, delta, sizeof(kPasswordChars) - 1)];
+        const char* letter = strchr(kRotaryTextChars, current);
+        const size_t index = letter ? letter - kRotaryTextChars : 0;
+        password[passwordCursor] = kRotaryTextChars[moveSelection(index, delta, sizeof(kRotaryTextChars) - 1)];
     }
     if (finish) {
         passwordBootPending = false;
