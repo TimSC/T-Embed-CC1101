@@ -43,7 +43,9 @@ The target defaults to **20 °C**. The thermostat requests heat at **0.5 °C bel
 
 ## Radio behavior
 
-Radio TX starts disabled on boot. Enable it in the Thermostat settings to send live requests at **868.286 MHz**. While enabled, the thermostat sends on demand changes and refreshes the current request every **10 minutes**. If heat may have been requested, disabling TX or leaving the Thermostat page initiates an OFF request. The display reports the requested state. It has no feedback from the boiler confirming that the boiler fired.
+Temperature sampling starts at boot and continues in the background while the device is awake. Radio TX is disabled by default. The firmware saves the enabled or disabled setting and, if enabled, resumes sending at **868.286 MHz** after the first valid sensor reading. It sends on demand changes and refreshes the current request every **10 minutes**, including while you browse the main menu. Disabling TX initiates an OFF request if heat may have been requested. The display reports the requested state. It has no feedback from the boiler confirming that the boiler fired.
+
+While Thermostat Radio TX is enabled or an OFF request is pending, the device stays awake and the CC1101 test pages are unavailable. Disable Thermostat Radio TX to use those pages or put the device to sleep.
 
 **Max duty cycle** offers **Off** and **1% through 5%**, with **1%** as the default. The CC1101 shares a rolling five-minute budget for sends in the 868.0–868.6 MHz band, including manual tests. The budget conservatively counts the time spent in each radio transmit call and leaves room for a thermostat OFF burst. **Off** disables throttling. The budget is held in RAM and starts empty at boot.
 
@@ -60,7 +62,13 @@ If the budget is full, the thermostat holds only the latest requested heat state
 | [`examples/factory/page_salus.h`](examples/factory/page_salus.h) | Salus test page and thermostat transmit adapter |
 | [`SalusRT300RF.md`](SalusRT300RF.md) | Protocol findings and receiver diagnostics |
 
-Thermostat control runs locally. Wi-Fi is available as a factory diagnostic page, and thermostat networking has yet to be integrated.
+## Wi-Fi
+
+Open **WiFi** in the factory menu and press the dial to open **Select Network**. Turn the dial to highlight your network and press it to select. For a secured network, turn the dial to choose a character, press it to enter the character, and use **USER** to cycle through lowercase, uppercase, digits, symbols, and actions. In **Actions**, select **Done** to continue, **Delete last** to correct a character, or **Cancel** to return to the network list. Open networks go straight to the profile picker. Select one of the two slots and press the dial to save it in ESP32 Preferences.
+
+You can also set up a network from the USB serial monitor while the WiFi page is open. Type `wifi set 1`, then enter the SSID and password on separate lines when prompted. Send an empty password line for an open network.
+
+Use `wifi set 2` for a second network, `wifi list` to see saved SSIDs, or `wifi clear 1` / `wifi clear 2` to remove a profile. The connection runs in the background, reconnects at boot, and stays active when you leave the Wi-Fi page. Thermostat control continues locally. MQTT is not yet integrated.
 
 ## Credits
 

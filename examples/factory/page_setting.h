@@ -79,7 +79,7 @@ void drawDetail()
         case Focus::SleepNow:
             tft.drawString("SLEEP", 130, 74, 4);
             tft.setTextColor(kUiMuted, kUiPanel);
-            tft.drawString("Wake with USER key", 130, 116, 1);
+            tft.drawString(page_thermostat::radioInUse() ? "Thermostat radio active" : "Wake with USER key", 130, 116, 1);
             break;
         case Focus::AutoOff:
             tft.drawString(autoSleepPresetLabel(), 130, 70, 4);

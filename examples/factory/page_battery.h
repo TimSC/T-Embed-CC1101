@@ -1207,6 +1207,10 @@ void attemptShutdown()
 {
     Serial.println(F("[BAT] Shutdown requested by USER KEY"));
 
+    if (page_thermostat::radioInUse()) {
+        setTransientDetail("Disable Thermostat Radio TX first");
+        return;
+    }
     if (!pmuReady) {
         Serial.println(F("[BAT] BQ25896 unavailable, cannot shutdown."));
         setTransientDetail("BQ25896 unavailable");

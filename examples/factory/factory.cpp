@@ -185,7 +185,15 @@ public:
     uint16_t color565(uint8_t r, uint8_t g, uint8_t b) { return display_->color565(r, g, b); }
     SPIClass& getSPIinstance() { return display_->getSPIinstance(); }
 
-    void fillScreen(uint32_t color) { if (usingSprite_) { sprite_.fillScreen(color); markDirty(0, 0, spriteW_, spriteH_); } else display_->fillScreen(color); }
+    void fillScreen(uint32_t color)
+    {
+        if (usingSprite_) {
+            sprite_.fillSprite(color);
+            markDirty(0, 0, spriteW_, spriteH_);
+        } else {
+            display_->fillScreen(color);
+        }
+    }
     void fillRect(int32_t x, int32_t y, int32_t w, int32_t h, uint32_t color) { if (usingSprite_) { sprite_.fillRect(x, y, w, h, color); markDirty(x, y, w, h); } else display_->fillRect(x, y, w, h, color); }
     void drawRect(int32_t x, int32_t y, int32_t w, int32_t h, uint32_t color) { if (usingSprite_) { sprite_.drawRect(x, y, w, h, color); markDirty(x, y, w, h); } else display_->drawRect(x, y, w, h, color); }
     void fillRoundRect(int32_t x, int32_t y, int32_t w, int32_t h, int32_t r, uint32_t color) { if (usingSprite_) { sprite_.fillRoundRect(x, y, w, h, r, color); markDirty(x, y, w, h); } else display_->fillRoundRect(x, y, w, h, r, color); }
@@ -605,7 +613,9 @@ void requestExitSubPage()
 
 void requestSystemSleep()
 {
-    g.systemSleepRequested = true;
+    if (!page_thermostat::radioInUse()) {
+        g.systemSleepRequested = true;
+    }
 }
 
 void drawBackButton(const bool selected)
@@ -764,7 +774,7 @@ void handleIdlePowerState()
         g.backlightDimmed = true;
         setBacklightBrightness(1);
     }
-    if (idleMs >= sleepMs && !page_thermostat::radioInUse()) {
+    if (idleMs >= sleepMs) {
         requestSystemSleep();
     }
 }
@@ -832,6 +842,10 @@ void enterMainMenu()
 
 bool probeOptionalSubPage(const PageId id)
 {
+    if ((id == PageId::CC1101 || id == PageId::Salus) && page_thermostat::radioInUse()) {
+        showMenuAlert("CC1101 in use", "Disable Thermostat Radio TX first.");
+        return false;
+    }
     String reason;
     bool ok = true;
 
@@ -962,7 +976,8 @@ void setup()
     Wire.setTimeOut(20);
 
     loadFactorySettings();
-    page_thermostat::loadDutyCycle();
+    page_thermostat::begin();
+    page_wifi::begin();
 
     g.encBtn.pin = ENCODER_KEY;
     g.usrBtn.pin = BOARD_USER_KEY;
@@ -1001,6 +1016,7 @@ void loop()
     pollButton(g.usrBtn);
     trackUserActivity();
     page_thermostat::tick();
+    page_wifi::tick();
 
     if (g.startupVisible) {
         page_startup::update();

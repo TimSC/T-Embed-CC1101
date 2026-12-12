@@ -1,5 +1,7 @@
 #pragma once
 
+#include <vector>
+
 namespace page_wifi {
 
 namespace {
@@ -16,11 +18,56 @@ constexpr uint32_t kFrameMs = 80;
 constexpr uint32_t kConnTimeoutMs = 15000;
 constexpr uint32_t kStatusRefreshMs = 250;
 constexpr uint32_t kConnectedRefreshMs = 1000;
+constexpr uint32_t kRetryMs = 30000;
+constexpr uint32_t kScanSettleMs = 80;
+constexpr uint8_t kProfileCount = 2;
+constexpr const char* kProfileKeys[kProfileCount] = {"wifi1", "wifi2"};
 
-constexpr char kSsid1[] = "LilyGo-AABB";
-constexpr char kPassword1[] = "xinyuandianzi";
-constexpr char kSsid2[] = "xinyuandianzi";
-constexpr char kPassword2[] = "AA15994823428";
+struct Profile {
+    char ssid[33];
+    char password[65];
+};
+enum class Input : uint8_t { Command, Ssid, Password };
+enum class Screen : uint8_t { Status, Networks, Password, SaveProfile };
+struct Network {
+    String ssid;
+    int32_t rssi;
+    bool secured;
+};
+
+constexpr const char* kPasswordGroups[] = {
+    "abcdefghijklmnopqrstuvwxyz",
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+    "0123456789",
+    R"chars( !"#$%&'()*+,-./:;<=>?@[\]^_`{|}~)chars",
+};
+constexpr const char* kPasswordGroupLabels[] = {"Lowercase", "Uppercase", "Numbers", "Symbols", "Actions"};
+constexpr size_t kPasswordActions = sizeof(kPasswordGroups) / sizeof(kPasswordGroups[0]);
+constexpr const char* kPasswordActionLabels[] = {"Done", "Delete last", "Cancel"};
+
+Profile profiles[kProfileCount]{};
+Profile draft{};
+Profile menuProfile{};
+std::vector<Network> networks;
+Screen screen = Screen::Status;
+size_t networkCursor = 0;
+size_t passwordGroup = 0;
+size_t passwordCursor = 0;
+size_t passwordLength = 0;
+size_t saveSlot = 0;
+bool selectedNetworkSecured = false;
+const char* setupError = nullptr;
+Input input = Input::Command;
+uint8_t inputSlot = 0;
+char inputLine[80]{};
+size_t inputLength = 0;
+bool inputOverflow = false;
+bool scanInProgress = false;
+bool scanRequested = false;
+bool scanStarted = false;
+const char* scanMessage = nullptr;
+bool reconnectRequested = false;
+uint32_t retryStartedMs = 0;
 
 WiFiState state = WiFiState::Idle;
 bool backFocused = false;
@@ -43,9 +90,8 @@ int32_t targetRssi = INT32_MIN;
 int32_t connectedRssi = INT32_MIN;
 uint8_t connectAttempt = 0;
 uint8_t connectTargetCount = 0;
-const char* connectSsids[2] = {nullptr, nullptr};
-const char* connectPasswords[2] = {nullptr, nullptr};
-int32_t connectRssis[2] = {INT32_MIN, INT32_MIN};
+uint8_t connectSlots[kProfileCount]{};
+int32_t connectRssis[kProfileCount]{};
 
 String clipLine(String text, const uint8_t maxChars)
 {
@@ -77,128 +123,344 @@ int32_t rssiForKnown(const char* ssid)
     return INT32_MIN;
 }
 
-void resetConnectionState()
+bool hasProfiles()
 {
-    targetSsid = "-";
-    connectedSsid = "-";
-    connectedIp = "-";
-    targetRssi = INT32_MIN;
+    for (const auto& profile : profiles) {
+        if (profile.ssid[0] != '\0') {
+            return true;
+        }
+    }
+    return false;
+}
+
+void setDisconnected(const WiFiState next)
+{
+    state = next;
+    retryStartedMs = millis();
+    connectedSsid = connectedIp = "-";
     connectedRssi = INT32_MIN;
-    connectAttempt = 0;
-    connectTargetCount = 0;
-    lastConnectedRefreshMs = 0;
-    connectSsids[0] = nullptr;
-    connectSsids[1] = nullptr;
-    connectPasswords[0] = nullptr;
-    connectPasswords[1] = nullptr;
-    connectRssis[0] = INT32_MIN;
-    connectRssis[1] = INT32_MIN;
+    screenDirty = true;
 }
 
 void beginConnectAttempt(const uint8_t attemptIndex)
 {
-    if (attemptIndex >= connectTargetCount || connectSsids[attemptIndex] == nullptr) {
-        WiFi.disconnect(true);
-        state = WiFiState::Failed;
-        screenDirty = true;
-        Serial.println(F("[WiFi] Known AP connection failed."));
+    if (attemptIndex >= connectTargetCount) {
+        WiFi.disconnect(false);
+        setDisconnected(WiFiState::Failed);
+        Serial.println(F("[WiFi] Connection failed. Retrying in 30 seconds."));
         return;
     }
 
+    const Profile& profile = profiles[connectSlots[attemptIndex]];
     connectAttempt = attemptIndex;
-    targetSsid = connectSsids[attemptIndex];
+    targetSsid = profile.ssid;
     targetRssi = connectRssis[attemptIndex];
     connectStartedMs = millis();
     lastStatusTickMs = 0;
     state = WiFiState::Connecting;
     screenDirty = true;
 
-    WiFi.disconnect(true);
-    delay(100);
-    Serial.printf("[WiFi] Trying #%u: %s (%ld dBm)\n",
-                  static_cast<unsigned>(attemptIndex + 1U),
-                  targetSsid.c_str(),
-                  static_cast<long>(targetRssi));
-    WiFi.begin(connectSsids[attemptIndex], connectPasswords[attemptIndex]);
+    WiFi.disconnect(false);
+    Serial.printf("[WiFi] Trying %s.\n", targetSsid.c_str());
+    WiFi.begin(profile.ssid, profile.password);
 }
 
-void prepareKnownConnections()
+void prepareKnownConnections(const bool scanSucceeded)
 {
     connectTargetCount = 0;
-
-    const int32_t rssi1 = rssiForKnown(kSsid1);
-    const int32_t rssi2 = rssiForKnown(kSsid2);
-    const bool found1 = rssi1 > INT32_MIN;
-    const bool found2 = rssi2 > INT32_MIN;
-
-    Serial.printf("[WiFi] Known APs: %s=%ld dBm, %s=%ld dBm\n",
-                  kSsid1,
-                  static_cast<long>(rssi1),
-                  kSsid2,
-                  static_cast<long>(rssi2));
-
-    if (!found1 && !found2) {
-        state = WiFiState::NoTarget;
-        screenDirty = true;
-        WiFi.scanDelete();
-        Serial.println(F("[WiFi] No known AP found, skipping connection."));
-        return;
-    }
-
-    if (found1 && found2) {
-        if (rssi2 > rssi1) {
-            connectSsids[0] = kSsid2;
-            connectPasswords[0] = kPassword2;
-            connectRssis[0] = rssi2;
-            connectSsids[1] = kSsid1;
-            connectPasswords[1] = kPassword1;
-            connectRssis[1] = rssi1;
-        } else {
-            connectSsids[0] = kSsid1;
-            connectPasswords[0] = kPassword1;
-            connectRssis[0] = rssi1;
-            connectSsids[1] = kSsid2;
-            connectPasswords[1] = kPassword2;
-            connectRssis[1] = rssi2;
+    for (uint8_t slot = 0; slot < kProfileCount; ++slot) {
+        if (profiles[slot].ssid[0] == '\0') {
+            continue;
         }
-        connectTargetCount = 2;
-    } else if (found1) {
-        connectSsids[0] = kSsid1;
-        connectPasswords[0] = kPassword1;
-        connectRssis[0] = rssi1;
-        connectTargetCount = 1;
-    } else {
-        connectSsids[0] = kSsid2;
-        connectPasswords[0] = kPassword2;
-        connectRssis[0] = rssi2;
-        connectTargetCount = 1;
+        uint8_t index = connectTargetCount++;
+        const int32_t rssi = scanSucceeded ? rssiForKnown(profiles[slot].ssid) : INT32_MIN;
+        while (index > 0 && rssi > connectRssis[index - 1]) {
+            connectRssis[index] = connectRssis[index - 1];
+            connectSlots[index] = connectSlots[index - 1];
+            --index;
+        }
+        connectSlots[index] = slot;
+        connectRssis[index] = rssi;
     }
-
     WiFi.scanDelete();
-    beginConnectAttempt(0);
+    if (connectTargetCount == 0) {
+        setDisconnected(WiFiState::NoTarget);
+    } else {
+        beginConnectAttempt(0);
+    }
 }
 
 void startScan()
 {
-    WiFi.scanDelete();
-    WiFi.disconnect(true);
-    WiFi.mode(WIFI_STA);
-    WiFi.persistent(false);
-    // BLE remains initialized after leaving the BLE page. Keep Wi-Fi modem
-    // sleep enabled so the ESP32-S3 coexistence driver does not abort when
-    // Wi-Fi and Bluetooth are both active.
-    WiFi.setSleep(true);
-    delay(80);
-
-    scanCount = 0;
-    ap0 = ap1 = ap2 = "-";
-    rssi0 = INT32_MIN;
-    resetConnectionState();
-    scanStartedMs = millis();
-    lastStatusTickMs = 0;
-    state = WiFiState::Scanning;
+    if (scanInProgress) {
+        return;
+    }
+    if (state == WiFiState::Connecting) {
+        scanRequested = true;
+        screenDirty = true;
+        return;
+    }
+    scanRequested = false;
     screenDirty = true;
-    WiFi.scanNetworks(true);
+    if (!WiFi.mode(WIFI_STA)) {
+        scanMessage = "Could not start WiFi";
+        Serial.println(F("[WiFi] Could not enable station mode for scanning."));
+        if (state != WiFiState::Connected) {
+            setDisconnected(hasProfiles() ? WiFiState::Failed : WiFiState::NoTarget);
+        }
+        return;
+    }
+    // BLE remains initialized after leaving the BLE page. Keep modem sleep on for coexistence.
+    WiFi.setSleep(true);
+    scanStartedMs = millis();
+    lastStatusTickMs = scanStartedMs;
+    scanInProgress = true;
+    scanStarted = false;
+    scanMessage = nullptr;
+    if (state != WiFiState::Connected) {
+        state = WiFiState::Scanning;
+    }
+}
+
+void resetInput()
+{
+    input = Input::Command;
+    inputLength = 0;
+    inputOverflow = false;
+    memset(inputLine, 0, sizeof(inputLine));
+    draft = {};
+}
+
+bool storeProfile(const uint8_t slot, const Profile& profile)
+{
+    if (!gPrefsReady || gPrefs.putBytes(kProfileKeys[slot], &profile, sizeof(profile)) != sizeof(profile)) {
+        Serial.println(F("[WiFi] Could not save profile."));
+        return false;
+    }
+    profiles[slot] = profile;
+    reconnectRequested = true;
+    Serial.printf("[WiFi] Profile %u %s.\n", static_cast<unsigned>(slot + 1),
+                  profile.ssid[0] ? "saved" : "cleared");
+    return true;
+}
+
+bool validPasswordLength(const size_t length)
+{
+    return length == 0 || (length >= 8 && length < sizeof(Profile::password));
+}
+
+void handleInput(const char* line)
+{
+    if (strcmp(line, "wifi cancel") == 0) {
+        resetInput();
+        Serial.println(F("[WiFi] Entry cancelled."));
+        return;
+    }
+    const size_t length = strlen(line);
+    if (input == Input::Ssid) {
+        if (length == 0 || length >= sizeof(draft.ssid)) {
+            Serial.println(F("[WiFi] Enter an SSID of 1-32 bytes."));
+            return;
+        }
+        memcpy(draft.ssid, line, length + 1);
+        input = Input::Password;
+        Serial.println(F("[WiFi] Enter password, or an empty line for an open network."));
+        return;
+    }
+    if (input == Input::Password) {
+        if (!validPasswordLength(length)) {
+            Serial.println(F("[WiFi] Enter an empty password or 8-64 bytes."));
+            return;
+        }
+        memcpy(draft.password, line, length + 1);
+        storeProfile(inputSlot, draft);
+        resetInput();
+        return;
+    }
+    if (strcmp(line, "wifi list") == 0) {
+        for (uint8_t i = 0; i < kProfileCount; ++i) {
+            Serial.printf("[WiFi] %u  %s\n", static_cast<unsigned>(i + 1),
+                          profiles[i].ssid[0] ? profiles[i].ssid : "(empty)");
+        }
+        return;
+    }
+
+    if (strcmp(line, "wifi set 1") == 0 || strcmp(line, "wifi set 2") == 0) {
+        inputSlot = line[length - 1] - '1';
+        input = Input::Ssid;
+        Serial.println(F("[WiFi] Enter SSID. Type wifi cancel to abort."));
+    } else if (strcmp(line, "wifi clear 1") == 0 || strcmp(line, "wifi clear 2") == 0) {
+        storeProfile(line[length - 1] - '1', Profile{});
+    } else if (length != 0) {
+        Serial.println(F("[WiFi] Use wifi list, wifi set 1|2, or wifi clear 1|2."));
+    }
+}
+
+void pollSerial()
+{
+    static bool skipLf = false;
+    for (size_t i = 0; i < sizeof(inputLine) && Serial.available(); ++i) {
+        const int ch = Serial.read();
+        if (ch < 0) {
+            return;
+        }
+        if (ch == '\n' && skipLf) {
+            skipLf = false;
+            continue;
+        }
+        skipLf = ch == '\r';
+        if (ch == '\r' || ch == '\n') {
+            if (inputOverflow) {
+                Serial.println(F("[WiFi] Input too long. Try again."));
+            } else {
+                inputLine[inputLength] = '\0';
+                handleInput(inputLine);
+            }
+            inputLength = 0;
+            inputOverflow = false;
+            memset(inputLine, 0, sizeof(inputLine));
+            return;
+        }
+        if (ch == '\b' || ch == 127) {
+            if (inputLength > 0 && !inputOverflow) {
+                --inputLength;
+            }
+        } else if (inputLength == sizeof(inputLine) - 1) {
+            inputOverflow = true;
+        } else if (ch >= 32) {
+            inputLine[inputLength++] = static_cast<char>(ch);
+        }
+    }
+}
+
+void collectNetworks()
+{
+    const String focused = networkCursor < networks.size() ? networks[networkCursor].ssid : String();
+    networks.clear();
+    // Arduino's scan-result accessors take an 8-bit index.
+    for (int i = 0; i < scanCount && i < 256; ++i) {
+        const String ssid = WiFi.SSID(i);
+        if (ssid.isEmpty() || ssid.length() >= sizeof(menuProfile.ssid)) {
+            continue;
+        }
+        const Network candidate{ssid, WiFi.RSSI(i), WiFi.encryptionType(i) != WIFI_AUTH_OPEN};
+        auto existing = networks.begin();
+        while (existing != networks.end() && existing->ssid != ssid) {
+            ++existing;
+        }
+        if (existing == networks.end()) {
+            networks.push_back(candidate);
+        } else if ((candidate.secured && !existing->secured) ||
+                   (candidate.secured == existing->secured && candidate.rssi > existing->rssi)) {
+            *existing = candidate;
+        }
+    }
+    networkCursor = 0;
+    for (size_t i = 0; i < networks.size(); ++i) {
+        if (networks[i].ssid == focused) {
+            networkCursor = i;
+            break;
+        }
+    }
+}
+
+void chooseSaveSlot()
+{
+    saveSlot = 0;
+    for (uint8_t i = 0; i < kProfileCount; ++i) {
+        if (strcmp(profiles[i].ssid, menuProfile.ssid) == 0) {
+            saveSlot = i;
+            break;
+        }
+        if (profiles[saveSlot].ssid[0] != '\0' && profiles[i].ssid[0] == '\0') {
+            saveSlot = i;
+        }
+    }
+    screen = Screen::SaveProfile;
+}
+
+size_t moveSelection(const size_t cursor, const int32_t delta, const int32_t count)
+{
+    return (static_cast<int32_t>(cursor) + delta % count + count) % count;
+}
+
+void updateSetup(const int32_t delta, const bool press, const bool user)
+{
+    if (delta == 0 && !press && !user) {
+        return;
+    }
+    setupError = nullptr;
+    screenDirty = true;
+
+    if (screen == Screen::Networks) {
+        if (user) {
+            screen = Screen::Status;
+            return;
+        }
+        networkCursor = moveSelection(networkCursor, delta, networks.size() + 1);
+        if (!press) {
+            return;
+        }
+        if (networkCursor == networks.size()) {
+            startScan();
+            return;
+        }
+        const Network& network = networks[networkCursor];
+        menuProfile = {};
+        network.ssid.toCharArray(menuProfile.ssid, sizeof(menuProfile.ssid));
+        selectedNetworkSecured = network.secured;
+        passwordLength = passwordGroup = passwordCursor = 0;
+        if (network.secured) {
+            screen = Screen::Password;
+        } else {
+            chooseSaveSlot();
+        }
+    } else if (screen == Screen::Password) {
+        if (user) {
+            passwordGroup = (passwordGroup + 1) % (kPasswordActions + 1);
+            passwordCursor = 0;
+        }
+        const bool actions = passwordGroup == kPasswordActions;
+        const size_t count = actions ? sizeof(kPasswordActionLabels) / sizeof(kPasswordActionLabels[0])
+                                     : strlen(kPasswordGroups[passwordGroup]);
+        passwordCursor = moveSelection(passwordCursor, delta, count);
+        if (!press) {
+            return;
+        }
+        if (!actions) {
+            if (passwordLength + 1 == sizeof(menuProfile.password)) {
+                setupError = "Password is full";
+            } else {
+                menuProfile.password[passwordLength++] = kPasswordGroups[passwordGroup][passwordCursor];
+                menuProfile.password[passwordLength] = '\0';
+            }
+        } else if (passwordCursor == 0) {
+            if (passwordLength != 0 && validPasswordLength(passwordLength)) {
+                chooseSaveSlot();
+            } else {
+                setupError = "Enter at least 8 characters";
+            }
+        } else if (passwordCursor == 1) {
+            if (passwordLength != 0) {
+                menuProfile.password[--passwordLength] = '\0';
+            }
+        } else {
+            menuProfile = {};
+            screen = Screen::Networks;
+        }
+    } else if (user) {
+        screen = selectedNetworkSecured ? Screen::Password : Screen::Networks;
+    } else {
+        saveSlot = moveSelection(saveSlot, delta, kProfileCount);
+        if (press) {
+            if (storeProfile(saveSlot, menuProfile)) {
+                menuProfile = {};
+                screen = Screen::Status;
+            } else {
+                setupError = "Could not save Wi-Fi profile";
+            }
+        }
+    }
 }
 
 template <typename Canvas>
@@ -218,12 +480,12 @@ void drawBackButton(Canvas& gfx, const bool selected)
 }
 
 template <typename Canvas>
-void drawHeader(Canvas& gfx)
+void drawHeader(Canvas& gfx, const char* title = "WiFi")
 {
     gfx.fillRect(0, 0, gfx.width(), kHeaderH, TFT_NAVY);
     gfx.setTextDatum(TL_DATUM);
     gfx.setTextColor(TFT_WHITE, TFT_NAVY);
-    gfx.drawString("WiFi", kMargin, 5, 2);
+    gfx.drawString(title, kMargin, 5, 2);
     gfx.setTextDatum(TR_DATUM);
     gfx.setTextColor(TFT_CYAN, TFT_NAVY);
     gfx.drawString("Factory", gfx.width() - kMargin, 7, 1);
@@ -237,7 +499,7 @@ void drawFooter(Canvas& gfx)
     gfx.fillRect(0, y, gfx.width(), kFooterH, TFT_DARKGREY);
     gfx.setTextDatum(TL_DATUM);
     gfx.setTextColor(TFT_WHITE, TFT_DARKGREY);
-    gfx.drawString(backFocused ? "BOOT=back" : "BOOT=rescan", kMargin, y + 4, 1);
+    gfx.drawString(backFocused ? "BOOT=back" : "BOOT=select network  USER=rescan", kMargin, y + 4, 1);
     drawBackButton(gfx, backFocused);
 }
 
@@ -290,8 +552,10 @@ void drawUi(Canvas& gfx)
         gfx.drawString("Trying: " + clipLine(targetSsid, 18), 88, 38, 2);
     } else if (state == WiFiState::Connected) {
         gfx.drawString("Connected: " + clipLine(connectedSsid, 14), 88, 38, 2);
+    } else if (scanMessage != nullptr && state != WiFiState::Connected && state != WiFiState::Connecting) {
+        gfx.drawString(scanMessage, 88, 38, 2);
     } else if (state == WiFiState::NoTarget) {
-        gfx.drawString("Known AP not found", 88, 38, 2);
+        gfx.drawString("No saved Wi-Fi profiles", 88, 38, 2);
     } else if (state == WiFiState::Failed) {
         gfx.drawString("Known AP connect fail", 88, 38, 2);
     } else {
@@ -319,10 +583,10 @@ void drawUi(Canvas& gfx)
         meterRssi = connectedRssi;
     } else if (state == WiFiState::NoTarget) {
         gfx.setTextColor(TFT_WHITE, kUiBg);
-        gfx.drawString("Only scan, no auto connect", 8, 136, 1);
+        gfx.drawString("Press BOOT to select a network", 8, 136, 1);
     } else if (state == WiFiState::Failed) {
         gfx.setTextColor(TFT_WHITE, kUiBg);
-        gfx.drawString("Retry with BOOT", 8, 136, 1);
+        gfx.drawString("Auto retry  |  USER to rescan", 8, 136, 1);
     } else if (rssi0 > INT32_MIN) {
         gfx.setTextColor(TFT_WHITE, kUiBg);
         gfx.drawString(String("Top RSSI: ") + rssi0 + " dBm", 8, 136, 1);
@@ -333,71 +597,211 @@ void drawUi(Canvas& gfx)
                   state == WiFiState::Connected ? TFT_GREEN : TFT_CYAN);
     }
 }
+template <typename Canvas>
+void drawSetupRow(Canvas& gfx, const String& label, const int16_t y, const bool selected)
+{
+    const uint16_t bg = selected ? TFT_CYAN : kUiBg;
+    gfx.fillRect(kMargin, y, gfx.width() - 2 * kMargin, 20, bg);
+    gfx.setTextColor(selected ? TFT_BLACK : TFT_WHITE, bg);
+    gfx.drawString(label, kMargin + 4, y + 2, 2);
+}
+
+template <typename Canvas>
+void drawSetupUi(Canvas& gfx)
+{
+    gfx.fillScreen(kUiBg);
+    const char* footer;
+    if (screen == Screen::Networks) {
+        drawHeader(gfx, "Select Network");
+        constexpr size_t rows = 5;
+        const size_t first = networkCursor / rows * rows;
+        for (size_t i = first; i < first + rows && i <= networks.size(); ++i) {
+            const int16_t y = 29 + 23 * (i - first);
+            if (i == networks.size()) {
+                const char* label = scanInProgress ? "Scanning..." :
+                    scanRequested ? "Scan queued..." : "Scan again";
+                drawSetupRow(gfx, label, y, i == networkCursor);
+            } else {
+                const Network& network = networks[i];
+                const String label = clipLine(network.ssid, 23) + (network.secured ? "  [Password]" : "  [Open]");
+                drawSetupRow(gfx, label, y, i == networkCursor);
+            }
+        }
+        if (scanMessage != nullptr) {
+            gfx.setTextColor(TFT_YELLOW, kUiBg);
+            gfx.drawString(scanMessage, kMargin, 143, 1);
+        }
+        footer = "TURN=select  BOOT=open  USER=back";
+    } else if (screen == Screen::Password) {
+        drawHeader(gfx, "WiFi Password");
+        gfx.setTextColor(TFT_WHITE, kUiBg);
+        gfx.drawString(clipLine(String(menuProfile.ssid), 30), kMargin, 30, 2);
+        gfx.drawString(String("Entered: ") + passwordLength, kMargin, 52, 2);
+        gfx.drawString(kPasswordGroupLabels[passwordGroup], kMargin, 75, 2);
+        if (passwordGroup == kPasswordActions) {
+            drawSetupRow(gfx, kPasswordActionLabels[passwordCursor], 98, true);
+        } else {
+            const char key[] = {kPasswordGroups[passwordGroup][passwordCursor], '\0'};
+            drawSetupRow(gfx, key[0] == ' ' ? "Space" : key, 98, true);
+        }
+        footer = "TURN=choose  BOOT=enter  USER=group";
+    } else {
+        drawHeader(gfx, "Save WiFi Profile");
+        gfx.setTextColor(TFT_WHITE, kUiBg);
+        gfx.drawString(clipLine(String(menuProfile.ssid), 30), kMargin, 30, 2);
+        for (uint8_t i = 0; i < kProfileCount; ++i) {
+            const String name = profiles[i].ssid[0] ? clipLine(String(profiles[i].ssid), 22) : "Empty";
+            drawSetupRow(gfx, String("Profile ") + (i + 1) + ": " + name, 56 + 25 * i, i == saveSlot);
+        }
+        footer = "TURN=select  BOOT=save  USER=back";
+    }
+
+    if (setupError) {
+        gfx.setTextColor(TFT_YELLOW, kUiBg);
+        gfx.drawString(setupError, kMargin, 130, 2);
+    }
+    const int16_t y = gfx.height() - kFooterH;
+    gfx.fillRect(0, y, gfx.width(), kFooterH, TFT_DARKGREY);
+    gfx.setTextColor(TFT_WHITE, TFT_DARKGREY);
+    gfx.drawString(footer, kMargin, y + 4, 1);
+}
 }  // namespace
+
+void begin()
+{
+    WiFi.persistent(false);
+    WiFi.setAutoReconnect(false);
+    if (gPrefsReady) {
+        for (uint8_t i = 0; i < kProfileCount; ++i) {
+            Profile profile{};
+            if (gPrefs.getBytesLength(kProfileKeys[i]) == sizeof(profile) &&
+                gPrefs.getBytes(kProfileKeys[i], &profile, sizeof(profile)) == sizeof(profile)) {
+                profile.ssid[sizeof(profile.ssid) - 1] = '\0';
+                profile.password[sizeof(profile.password) - 1] = '\0';
+                profiles[i] = profile;
+            }
+        }
+    }
+    if (hasProfiles()) {
+        startScan();
+    } else {
+        setDisconnected(WiFiState::NoTarget);
+    }
+}
 
 void init()
 {
+    screen = Screen::Status;
+    menuProfile = {};
+    setupError = nullptr;
     backFocused = false;
     screenDirty = true;
     lastDrawMs = 0;
     encSnapshot = g.encRaw;
-    startScan();
+    if (state == WiFiState::NoTarget) {
+        startScan();
+    }
+    Serial.println(F("[WiFi] Manage saved profiles with wifi list, wifi set 1|2, or wifi clear 1|2."));
 }
 
 void update()
 {
+    if (screen != Screen::Status) {
+        const int32_t delta = takeEncoderDelta(encSnapshot);
+        const bool press = takeEncoderButton();
+        const bool user = takeUserButton();
+        updateSetup(delta, press, user);
+        pollSerial();
+        return;
+    }
     if (updateBinaryBackFocus(encSnapshot, backFocused)) {
         screenDirty = true;
     }
 
-    (void)takeUserButton();
-
+    if (takeUserButton()) {
+        startScan();
+    }
     if (takeEncoderButton()) {
         if (backFocused) {
             requestExitSubPage();
             return;
         }
+        screen = Screen::Networks;
+        networkCursor = 0;
+        screenDirty = true;
+        if (networks.empty()) {
+            startScan();
+        }
+    }
+    pollSerial();
+}
+
+void tick()
+{
+    const uint32_t now = millis();
+    if (reconnectRequested && !scanInProgress) {
+        reconnectRequested = false;
+        WiFi.disconnect(false);
+        setDisconnected(WiFiState::NoTarget);
+        if (hasProfiles()) {
+            startScan();
+        }
+    }
+
+    if (scanRequested && state != WiFiState::Connecting) {
         startScan();
+    }
+    if (scanInProgress && now - scanStartedMs >= kScanSettleMs) {
+        const int result = scanStarted ? WiFi.scanComplete() : WiFi.scanNetworks(true);
+        scanStarted = true;
+        if (result == WIFI_SCAN_RUNNING) {
+            if (now - lastStatusTickMs >= kStatusRefreshMs && state == WiFiState::Scanning) {
+                lastStatusTickMs = now;
+                screenDirty = true;
+            }
+        } else {
+            scanInProgress = false;
+            if (result < 0) {
+                scanMessage = "WiFi scan failed";
+                Serial.printf("[WiFi] Scan failed (%d).\n", result);
+            } else {
+                scanCount = result;
+                collectNetworks();
+                ap0 = apLine(0);
+                ap1 = apLine(1);
+                ap2 = apLine(2);
+                rssi0 = scanCount > 0 ? WiFi.RSSI(0) : INT32_MIN;
+                scanMessage = networks.empty() ? "No 2.4 GHz networks found" : nullptr;
+                Serial.printf("[WiFi] Scan found %d APs, %u selectable networks.\n",
+                              scanCount, static_cast<unsigned>(networks.size()));
+            }
+            screenDirty = true;
+            if (reconnectRequested || WiFi.status() == WL_CONNECTED) {
+                WiFi.scanDelete();
+            } else {
+                prepareKnownConnections(result >= 0);
+            }
+        }
     }
 
     if (state == WiFiState::Connecting) {
-        const wl_status_t wifiStatus = WiFi.status();
-        if (wifiStatus == WL_CONNECTED) {
+        if (WiFi.status() == WL_CONNECTED && WiFi.SSID() == targetSsid) {
             connectedSsid = WiFi.SSID();
             connectedIp = WiFi.localIP().toString();
             connectedRssi = WiFi.RSSI();
+            lastConnectedRefreshMs = now;
             state = WiFiState::Connected;
             screenDirty = true;
-            Serial.printf("[WiFi] Connected: %s  IP=%s  RSSI=%ld\n",
-                          connectedSsid.c_str(),
-                          connectedIp.c_str(),
-                          static_cast<long>(connectedRssi));
-            return;
+            Serial.printf("[WiFi] Connected: %s, IP %s.\n", connectedSsid.c_str(), connectedIp.c_str());
+        } else if (now - connectStartedMs >= kConnTimeoutMs) {
+            beginConnectAttempt(connectAttempt + 1U);
         }
-
-        const uint32_t now = millis();
-        if ((now - connectStartedMs) > kConnTimeoutMs) {
-            Serial.printf("[WiFi] Timeout: %s\n", targetSsid.c_str());
-            beginConnectAttempt(static_cast<uint8_t>(connectAttempt + 1U));
-            return;
-        }
-
-        if (lastStatusTickMs == 0 || (now - lastStatusTickMs) >= kStatusRefreshMs) {
-            lastStatusTickMs = now;
-            screenDirty = true;
-        }
-        return;
-    }
-
-    if (state == WiFiState::Connected) {
-        const uint32_t now = millis();
+    } else if (state == WiFiState::Connected) {
         if (WiFi.status() != WL_CONNECTED) {
-            Serial.println(F("[WiFi] Connection lost, restarting scan."));
+            Serial.println(F("[WiFi] Connection lost. Reconnecting."));
+            setDisconnected(WiFiState::Scanning);
             startScan();
-            return;
-        }
-
-        if (lastConnectedRefreshMs == 0 || (now - lastConnectedRefreshMs) >= kConnectedRefreshMs) {
+        } else if (now - lastConnectedRefreshMs >= kConnectedRefreshMs) {
             lastConnectedRefreshMs = now;
             const int32_t newRssi = WiFi.RSSI();
             const String newIp = WiFi.localIP().toString();
@@ -407,39 +811,9 @@ void update()
                 screenDirty = true;
             }
         }
-        return;
+    } else if (state == WiFiState::Failed && now - retryStartedMs >= kRetryMs) {
+        startScan();
     }
-
-    if (state != WiFiState::Scanning) {
-        return;
-    }
-
-    const int result = WiFi.scanComplete();
-    if (result == WIFI_SCAN_RUNNING) {
-        if (((millis() - scanStartedMs) % 500U) < 20U) {
-            screenDirty = true;
-        }
-        return;
-    }
-
-    if (result < 0) {
-        state = WiFiState::Failed;
-        screenDirty = true;
-        return;
-    }
-
-    scanCount = result;
-    if (scanCount > 0) {
-        ap0 = apLine(0);
-        rssi0 = WiFi.RSSI(0);
-    }
-    if (scanCount > 1) {
-        ap1 = apLine(1);
-    }
-    if (scanCount > 2) {
-        ap2 = apLine(2);
-    }
-    prepareKnownConnections();
 }
 
 void render()
@@ -451,7 +825,11 @@ void render()
 
     board_prepare_display();
     gSubPageGfx.beginFrame();
-    drawUi(tft);
+    if (screen == Screen::Status) {
+        drawUi(tft);
+    } else {
+        drawSetupUi(tft);
+    }
     gSubPageGfx.endFrame();
     screenDirty = false;
     lastDrawMs = now;
@@ -459,9 +837,8 @@ void render()
 
 void deinit()
 {
-    WiFi.scanDelete();
-    WiFi.disconnect(true);
-    WiFi.mode(WIFI_OFF);
+    menuProfile = {};
+    resetInput();
 }
 
 }  // namespace page_wifi

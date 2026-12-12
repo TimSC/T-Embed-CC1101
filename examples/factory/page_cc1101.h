@@ -4,7 +4,7 @@
 
 namespace page_cc1101 {
 
-enum class TxResult : uint8_t { Sent, Failed, BudgetFull };
+enum class TxResult : uint8_t { Sent, Failed, BudgetFull, RadioUnavailable };
 
 namespace {
 struct FreqChoice {
@@ -1811,6 +1811,7 @@ bool probeHardware(String& reason)
     (void)radio.finishReceive();
     (void)radio.finishTransmit();
     (void)radio.sleep();
+    radioReady = false;
     board_spi_deselect_all();
 
     if (!ok) {
@@ -1822,6 +1823,17 @@ bool probeHardware(String& reason)
 void setMaxDutyCycle(const uint8_t percent)
 {
     maxDutyCycle = percent;
+}
+
+TxResult salusTxFailure()
+{
+    const int16_t version = radio.getChipVersion();
+    if (version == RADIOLIB_CC1101_VERSION_CURRENT || version == RADIOLIB_CC1101_VERSION_LEGACY ||
+        version == RADIOLIB_CC1101_VERSION_CLONE || version == RADIOLIB_CC1101_VERSION_CLONE2) {
+        return TxResult::Failed;
+    }
+    radioReady = false;
+    return TxResult::RadioUnavailable;
 }
 
 // Transmits raw Salus frame bytes. The CC1101 prepends the sync word during
@@ -1839,7 +1851,7 @@ TxResult sendSalusFrame(const uint8_t* airBytes, uint8_t length, float freqMHz,
         radioReady = initRadio();
         if (!radioReady) {
             Serial.println(F("[CC1101] Radio init failed for Salus TX."));
-            return TxResult::Failed;
+            return TxResult::RadioUnavailable;
         }
     }
 
@@ -1862,7 +1874,7 @@ TxResult sendSalusFrame(const uint8_t* airBytes, uint8_t length, float freqMHz,
         radio.setFrequencyDeviation(devKHz) != RADIOLIB_ERR_NONE ||
         radio.setSyncWord(0xAA, 0xAA) != RADIOLIB_ERR_NONE) {
         Serial.println(F("[CC1101] Salus TX setup failed."));
-        return TxResult::Failed;
+        return salusTxFailure();
     }
 
     Serial.printf("[CC1101] Salus TX cfg: %.3f MHz, %g kbps, %g kHz dev\n",
@@ -1901,7 +1913,7 @@ TxResult sendSalusFrame(const uint8_t* airBytes, uint8_t length, float freqMHz,
     (void)radio.standby();
     (void)setRfPathForFrequencyIndex(currentFreqIndex);
     board_spi_deselect_all();
-    return state == RADIOLIB_ERR_NONE ? TxResult::Sent : TxResult::Failed;
+    return state == RADIOLIB_ERR_NONE ? TxResult::Sent : salusTxFailure();
 }
 
 }  // namespace page_cc1101

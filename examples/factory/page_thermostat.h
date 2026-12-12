@@ -40,6 +40,8 @@ uint8_t savedOpenJumpers = kDefaultOpenJumpers;
 uint8_t dutyCycle = kDefaultDutyCycle;
 uint8_t savedDutyCycle = kDefaultDutyCycle;
 bool radioEnabled = false;
+bool savedRadioEnabled = false;
+bool radioDetected = false;
 bool mayHaveRequestedHeat = false;
 bool lastRequestOn = false;
 SendResult lastSend = SendResult::NotAttempted;
@@ -56,7 +58,6 @@ uint32_t lastTargetInputMs = 0;
 float roomC = 0.0f;
 float roomHumidityRh = 0.0f;
 const char* sampleError = nullptr;
-bool samplingStarted = false;
 bool heatRequested = false;
 bool dirty = true;
 
@@ -109,6 +110,10 @@ void serviceRadio()
         }
         return;
     }
+    // A saved enable setting may resume after reboot. Wait for the first valid reading.
+    if (lastSend == SendResult::NotAttempted && sampleError != nullptr) {
+        return;
+    }
 
     const bool requestOn = radioEnabled && heatRequested;
     const uint32_t now = millis();
@@ -147,6 +152,7 @@ void serviceRadio()
     lastRequestOn = requestOn;
     lastRequestMs = now;
     const bool sent = result == page_cc1101::TxResult::Sent;
+    radioDetected = result != page_cc1101::TxResult::RadioUnavailable;
     lastSend = sent ? SendResult::Sent : SendResult::Failed;
     mayHaveRequestedHeat = requestOn || (mayHaveRequestedHeat && !sent);
     radioMessage = sent ? nullptr : requestOn ? "ON send failed" : "OFF send failed; retry pending";
@@ -156,16 +162,6 @@ void serviceRadio()
     } else {
         flashTxNotice(requestOn ? "TX ON failed" : "TX OFF failed", TFT_ORANGE);
     }
-}
-
-bool stopRadio()
-{
-    radioEnabled = false;
-    serviceRadio();
-    if (!mayHaveRequestedHeat) {
-        radioMessage = nullptr;
-    }
-    return !mayHaveRequestedHeat;
 }
 
 void saveSettings()
@@ -182,6 +178,20 @@ void saveSettings()
     if (dutyCycle != savedDutyCycle && gPrefs.putUChar("thermoDuty", dutyCycle) != 0) {
         savedDutyCycle = dutyCycle;
     }
+    if (radioEnabled != savedRadioEnabled && gPrefs.putBool("thermoTx", radioEnabled) != 0) {
+        savedRadioEnabled = radioEnabled;
+    }
+}
+
+bool stopRadio()
+{
+    radioEnabled = false;
+    saveSettings();
+    serviceRadio();
+    if (!mayHaveRequestedHeat) {
+        radioMessage = nullptr;
+    }
+    return !mayHaveRequestedHeat;
 }
 
 void drawRow(const char* label, const uint8_t index, const int16_t y, const int16_t height)
@@ -194,31 +204,36 @@ void drawRow(const char* label, const uint8_t index, const int16_t y, const int1
 }
 }  // namespace
 
-void loadDutyCycle()
+void begin()
 {
     const uint8_t stored = gPrefsReady ? gPrefs.getUChar("thermoDuty", kDefaultDutyCycle) : kDefaultDutyCycle;
     dutyCycle = stored < kDutyCycleCount ? stored : kDefaultDutyCycle;
     savedDutyCycle = dutyCycle;
     page_cc1101::setMaxDutyCycle(dutyCycle);
+    if (gPrefsReady) {
+        target = constrain(gPrefs.getUShort("thermoTarget", kDefaultTarget), kMinTarget, kMaxTarget);
+        openJumpers = gPrefs.getUChar("thermoAddr", kDefaultOpenJumpers) & ((1U << kJumperCount) - 1U);
+        radioEnabled = gPrefs.getBool("thermoTx", false);
+        savedTarget = target;
+        savedOpenJumpers = openJumpers;
+        savedRadioEnabled = radioEnabled;
+    }
+    activeTarget = target;
+    String reason;
+    radioDetected = page_cc1101::probeHardware(reason);
+    sample();
 }
 
 void init()
 {
-    if (!samplingStarted) {
-        if (gPrefsReady) {
-            target = constrain(gPrefs.getUShort("thermoTarget", kDefaultTarget), kMinTarget, kMaxTarget);
-            openJumpers = gPrefs.getUChar("thermoAddr", kDefaultOpenJumpers) & ((1U << kJumperCount) - 1U);
-            savedTarget = target;
-            savedOpenJumpers = openJumpers;
-        }
-        activeTarget = target;
-        samplingStarted = true;
-        sample();
+    if (!radioEnabled && !mayHaveRequestedHeat) {
+        String reason;
+        radioDetected = page_cc1101::probeHardware(reason);
     }
-    updateDemand();
     view = View::Current;
     cursor = 0;
     encSnapshot = g.encRaw;
+    txNotice = {};
     dirty = true;
 }
 
@@ -228,7 +243,7 @@ void tick()
         txNotice = {};
         dirty = true;
     }
-    if (samplingStarted && millis() - lastSampleMs >= kSampleIntervalMs) {
+    if (millis() - lastSampleMs >= kSampleIntervalMs) {
         sample();
     }
     serviceRadio();
@@ -247,10 +262,7 @@ void update()
 
     if (view == View::Current || view == View::Target) {
         if (back) {
-            if (stopRadio()) {
-                requestExitSubPage();
-            }
-            dirty = true;
+            requestExitSubPage();
             return;
         }
         if (press) {
@@ -329,6 +341,7 @@ void update()
             radioEnabled = true;
             refreshRequested = true;
             radioMessage = nullptr;
+            saveSettings();
             serviceRadio();
         }
         dirty = true;
@@ -343,32 +356,41 @@ void render()
 
     board_prepare_display();
     gSubPageGfx.beginFrame();
-    gSubPageGfx.fillScreen(kUiBg);
-    const int16_t center = gSubPageGfx.width() / 2;
+    const int16_t width = gSubPageGfx.width();
+    gSubPageGfx.fillRect(0, 0, width, gSubPageGfx.height(), kUiBg);
+    const int16_t center = width / 2;
 
     if (view == View::Current || view == View::Target) {
         const bool editing = view == View::Target;
-        const uint16_t temperatureColor = editing ? TFT_ORANGE : TFT_CYAN;
+        const bool showSensorError = !editing && sampleError != nullptr;
+        const uint16_t temperatureColor = editing || showSensorError ? TFT_ORANGE : TFT_CYAN;
         drawPageHeader("Thermostat", temperatureColor);
         gSubPageGfx.setTextColor(temperatureColor, kUiBg);
         gSubPageGfx.drawCentreString(editing ? "Target temperature" : "Room temperature", center, 37, 2);
         char value[24];
-        if (!editing && sampleError != nullptr) {
+        if (showSensorError) {
             snprintf(value, sizeof(value), "--.- C");
         } else {
             snprintf(value, sizeof(value), "%.1f C", editing ? target / 10.0f : roomC);
         }
         gSubPageGfx.drawCentreString(value, center, 62, 4);
-        if (!editing && sampleError == nullptr) {
+        if (showSensorError) {
+            gSubPageGfx.drawCentreString(sampleError, center, 95, 2);
+        } else if (!editing) {
             snprintf(value, sizeof(value), "Humidity %.1f%% RH", roomHumidityRh);
             gSubPageGfx.drawCentreString(value, center, 95, 2);
         }
         gSubPageGfx.setTextColor(TFT_WHITE, kUiBg);
         const char* demand = radioEnabled ? (heatRequested ? "Heat request: ON" : "Heat request: OFF") :
             (heatRequested ? "Simulated heat demand: ON" : "Simulated heat demand: OFF");
-        gSubPageGfx.drawCentreString(radioMessage != nullptr ? radioMessage :
-            sampleError != nullptr ? sampleError : demand, center, 116, 1);
-        if (txNotice.text != nullptr) {
+        if (radioMessage != nullptr || !showSensorError) {
+            gSubPageGfx.drawCentreString(radioMessage != nullptr ? radioMessage :
+                sampleError != nullptr ? sampleError : demand, center, 116, 1);
+        }
+        if (!editing && !radioDetected) {
+            gSubPageGfx.setTextColor(TFT_ORANGE, kUiBg);
+            gSubPageGfx.drawCentreString("CC1101 not detected", center, 134, 1);
+        } else if (txNotice.text != nullptr) {
             if (!txNotice.shown) {
                 txNotice.shownAtMs = millis();
                 txNotice.shown = true;
@@ -383,8 +405,10 @@ void render()
         snprintf(label, sizeof(label), "Max duty cycle  %s", kDutyCycleLabels[dutyCycle]);
         drawRow("Channel (RF address)", 0, 33, 28);
         drawRow(label, 1, 69, 28);
-        drawRow(radioEnabled ? "Radio TX  Enabled" : mayHaveRequestedHeat ? "Radio TX  Stopping" : "Radio TX  Disabled",
-                2, 105, 28);
+        const char* radioLabel = radioEnabled
+            ? (lastSend == SendResult::NotAttempted && sampleError != nullptr ? "Radio TX  Waiting for sensor" : "Radio TX  Enabled")
+            : (mayHaveRequestedHeat ? "Radio TX  Stopping" : "Radio TX  Disabled");
+        drawRow(radioLabel, 2, 105, 28);
         if (radioMessage != nullptr) {
             gSubPageGfx.setTextColor(TFT_ORANGE, kUiBg);
             gSubPageGfx.drawString(radioMessage, 10, 139, 1);
@@ -418,6 +442,7 @@ void render()
 
 void deinit()
 {
+    target = activeTarget;
     saveSettings();
     txNotice = {};
 }

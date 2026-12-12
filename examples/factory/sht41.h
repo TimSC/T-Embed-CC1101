@@ -29,7 +29,7 @@ inline const char* readMeasurement(float& temperatureC, float& humidityRh)
     Wire.write(kMeasureHighPrecision);
     const uint8_t status = Wire.endTransmission();
     if (status == 2) {
-        return "Sensor not found at 0x44";
+        return "SHT41 not detected at 0x44";
     }
     if (status != 0) {
         return "I2C write failed";
