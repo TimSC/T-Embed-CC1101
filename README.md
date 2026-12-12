@@ -70,7 +70,21 @@ Use **Forget profile** to remove a saved network, or **Enable/disable profile** 
 
 You can also set up a network from the USB serial monitor while the WiFi page is open. Type `wifi set 1`, then enter the SSID and password on separate lines when prompted. Send an empty password line for an open network.
 
-Use `wifi set 2` for a second network, `wifi list` to see saved SSIDs, or `wifi clear 1` / `wifi clear 2` to remove a profile. The connection runs in the background, tries enabled profiles directly at boot, and stays active when you leave the Wi-Fi page. The network list refreshes only when you request a scan. Thermostat control continues locally. MQTT is not yet integrated.
+Use `wifi set 2` for a second network, `wifi list` to see saved SSIDs, or `wifi clear 1` / `wifi clear 2` to remove a profile. The connection runs in the background, tries enabled profiles directly at boot, and stays active when you leave the Wi-Fi page. The network list refreshes only when you request a scan. Thermostat control continues locally.
+
+## MQTT readings
+
+Open **Thermostat**, press the dial for **Thermostat Settings**, then select **MQTT settings**. Choose **Configure broker via USB** with the serial monitor open, or type `mqtt setup` while on that page. Enter the broker URI, topic prefix, username, and password on separate lines as prompted. Leave the prefix blank to use the device-specific prefix shown on screen. Leave the username and password blank for a broker that allows anonymous connections. This firmware uses plain `mqtt://` on a trusted local network.
+
+Select **Publishing** to enable it. The device remembers the settings and publishes in the background after Wi-Fi connects. It publishes valid readings on broker connect and every 30 seconds, with retained messages at QoS 1.
+
+| Topic relative to the prefix | Payload |
+| --- | --- |
+| `temperature` | Temperature in °C, for example `21.4` |
+| `humidity` | Relative humidity in percent, for example `46.2` |
+| `availability` | `online` when readings are valid, or `offline` when unavailable |
+
+Subscribe to `<prefix>/#` to see all three topics. Use availability to check whether the retained readings are current. MQTT currently exposes readings for subscribers.
 
 ## Credits
 

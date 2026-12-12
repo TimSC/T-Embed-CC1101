@@ -1,10 +1,11 @@
 #pragma once
 
 #include "sht41.h"
+#include "thermostat_mqtt.h"
 
 namespace page_thermostat {
 namespace {
-enum class View : uint8_t { Current, Target, Settings, Address, DutyCycle };
+enum class View : uint8_t { Current, Target, Settings, Address, DutyCycle, Mqtt };
 enum class SendResult : uint8_t { NotAttempted, Sent, Failed };
 enum class PendingTx : uint8_t { None, On, Off };
 
@@ -60,6 +61,8 @@ float roomHumidityRh = 0.0f;
 const char* sampleError = nullptr;
 bool heatRequested = false;
 bool dirty = true;
+bool mqttSaveError = false;
+const char* mqttStatus = nullptr;
 
 void flashTxNotice(const char* text, const uint16_t color)
 {
@@ -222,6 +225,7 @@ void begin()
     String reason;
     radioDetected = page_cc1101::probeHardware(reason);
     sample();
+    thermostat_mqtt::begin();
 }
 
 void init()
@@ -247,6 +251,14 @@ void tick()
         sample();
     }
     serviceRadio();
+    thermostat_mqtt::tick(roomC, roomHumidityRh, sampleError == nullptr);
+    const char* status = thermostat_mqtt::status();
+    if (status != mqttStatus) {
+        mqttStatus = status;
+        if (view == View::Mqtt) {
+            dirty = true;
+        }
+    }
 }
 
 bool radioInUse()
@@ -300,7 +312,7 @@ void update()
         return;
     }
 
-    const uint8_t backRow = view == View::Settings ? 3 :
+    const uint8_t backRow = view == View::Settings ? 4 : view == View::Mqtt ? 2 :
         view == View::DutyCycle ? kDutyCycleCount : kJumperCount;
     if (delta != 0) {
         const int32_t count = backRow + 1;
@@ -312,12 +324,21 @@ void update()
         if (view == View::Settings) {
             view = View::Current;
         } else {
-            cursor = view == View::DutyCycle ? 1 : 0;
+            if (view == View::Mqtt) {
+                thermostat_mqtt::resetInput();
+            }
+            cursor = view == View::Mqtt ? 3 : view == View::DutyCycle ? 1 : 0;
             view = View::Settings;
         }
         dirty = true;
     } else if (press) {
-        if (view == View::Address) {
+        if (view == View::Mqtt) {
+            if (cursor == 0) {
+                mqttSaveError = !thermostat_mqtt::toggle();
+            } else {
+                thermostat_mqtt::handleLine("mqtt setup");
+            }
+        } else if (view == View::Address) {
             openJumpers ^= 1U << cursor;
         } else if (view == View::DutyCycle) {
             dutyCycle = cursor;
@@ -335,6 +356,10 @@ void update()
                 view = View::DutyCycle;
                 cursor = dutyCycle;
             }
+        } else if (cursor == 3) {
+            view = View::Mqtt;
+            cursor = 0;
+            mqttSaveError = false;
         } else if (radioInUse()) {
             (void)stopRadio();
         } else {
@@ -344,6 +369,9 @@ void update()
             saveSettings();
             serviceRadio();
         }
+        dirty = true;
+    }
+    if (view == View::Mqtt && thermostat_mqtt::pollSerial()) {
         dirty = true;
     }
 }
@@ -403,17 +431,33 @@ void render()
         drawPageHeader("Thermostat Settings", TFT_CYAN);
         char label[40];
         snprintf(label, sizeof(label), "Max duty cycle  %s", kDutyCycleLabels[dutyCycle]);
-        drawRow("Channel (RF address)", 0, 33, 28);
-        drawRow(label, 1, 69, 28);
+        drawRow("Channel (RF address)", 0, 30, 23);
+        drawRow(label, 1, 57, 23);
         const char* radioLabel = radioEnabled
             ? (lastSend == SendResult::NotAttempted && sampleError != nullptr ? "Radio TX  Waiting for sensor" : "Radio TX  Enabled")
             : (mayHaveRequestedHeat ? "Radio TX  Stopping" : "Radio TX  Disabled");
-        drawRow(radioLabel, 2, 105, 28);
+        drawRow(radioLabel, 2, 84, 23);
+        drawRow("MQTT settings", 3, 111, 23);
         if (radioMessage != nullptr) {
             gSubPageGfx.setTextColor(TFT_ORANGE, kUiBg);
             gSubPageGfx.drawString(radioMessage, 10, 139, 1);
         }
-        drawPageFooter("TURN=select  PRESS=action  USER=back", cursor == 3);
+        drawPageFooter("TURN=select  PRESS=action  USER=back", cursor == 4);
+    } else if (view == View::Mqtt) {
+        drawPageHeader("MQTT Settings", TFT_CYAN);
+        drawRow(thermostat_mqtt::settings.enabled ? "Publishing: Enabled" : "Publishing: Disabled", 0, 30, 22);
+        drawRow("Configure broker via USB", 1, 56, 22);
+        gSubPageGfx.setTextColor(mqttSaveError ? TFT_ORANGE : TFT_CYAN, kUiBg);
+        gSubPageGfx.drawString(mqttSaveError ? "Could not save MQTT settings" : thermostat_mqtt::status(),
+                               10, 86, 2);
+        gSubPageGfx.setTextColor(TFT_WHITE, kUiBg);
+        const String broker = thermostat_mqtt::settings.uri;
+        if (broker.length()) {
+            gSubPageGfx.drawString(broker.length() > 46 ? broker.substring(0, 43) + "..." : broker, 10, 111, 1);
+        }
+        const String prefix = thermostat_mqtt::topicPrefix();
+        gSubPageGfx.drawString(prefix.length() > 46 ? prefix.substring(0, 43) + "..." : prefix, 10, 127, 1);
+        drawPageFooter("TURN=select  PRESS=action  USER=back", cursor == 2);
     } else if (view == View::Address) {
         drawPageHeader("Channel / RF Address", TFT_CYAN);
         for (uint8_t i = 0; i < kJumperCount; ++i) {
@@ -445,5 +489,6 @@ void deinit()
     target = activeTarget;
     saveSettings();
     txNotice = {};
+    thermostat_mqtt::resetInput();
 }
 }  // namespace page_thermostat
