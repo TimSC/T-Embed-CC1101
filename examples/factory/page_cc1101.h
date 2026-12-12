@@ -15,6 +15,12 @@ enum class RadioMode : uint8_t {
     SniffFsk,
 };
 
+enum class FskCapture : uint8_t {
+    Edges,
+    Diagnostic,
+    Clocked,
+};
+
 enum class LedEffect : uint8_t {
     None = 0,
     RxFlash,
@@ -25,6 +31,7 @@ enum class LedEffect : uint8_t {
 struct PulseEvent {
     uint32_t durationUs;
     bool wasHigh;
+    bool carrierHigh;
 };
 
 constexpr FreqChoice kFreqChoices[] = {
@@ -34,9 +41,16 @@ constexpr FreqChoice kFreqChoices[] = {
 };
 constexpr uint8_t kFreqChoiceCount = sizeof(kFreqChoices) / sizeof(kFreqChoices[0]);
 
-constexpr float kBitRateKbps = 1.2f;
+constexpr uint16_t kDefaultFskBaud = 1200;
+constexpr uint16_t kFskBaudChoices[] = {600, kDefaultFskBaud, 1600, 2400, 3200, 4800};
+constexpr float kBitRateKbps = kDefaultFskBaud / 1000.0f;
 constexpr float kRxBandwidthKHz = 58.0f;
+constexpr float kFskBandwidthChoicesKHz[] = {
+    kRxBandwidthKHz, 67.7f, 81.3f, 101.6f, 116.1f, 135.4f, 162.5f, 203.1f,
+};
 constexpr float kFrequencyDeviationKHz = 5.2f;
+constexpr float kMinFskDeviationKHz = 1.587f;
+constexpr float kMaxFskDeviationKHz = 380.8f;
 constexpr int8_t kOutputPowerDbm = 10;
 constexpr bool kUseOok = true;
 constexpr uint8_t kSyncWordHigh = 0x01;
@@ -63,6 +77,9 @@ constexpr uint8_t kCcCmdSidle = 0x36;
 constexpr uint8_t kCcCmdSfrx = 0x3A;
 constexpr uint8_t kCcCmdSrx = 0x34;
 constexpr uint8_t kCcGdoCarrierSense = 0x0E;
+constexpr uint8_t kCcGdoSerialClock = 0x0B;
+constexpr uint8_t kCcGdoSerialDataSync = 0x0C;
+constexpr uint8_t kCcPktCtrl0SyncSerial = 0x10;
 constexpr uint8_t kCcGdoSerialDataAsync = 0x0D;
 constexpr uint8_t kCcPktCtrl0AsyncSerial = 0x30;
 constexpr float kSniffRxBwKHz = 270.0f;
@@ -75,8 +92,22 @@ constexpr size_t kPulseRingSize = 256;
 constexpr uint32_t kBurstSilenceUs = 5000;
 constexpr uint32_t kFskBurstGapUs = 16000;
 constexpr uint8_t k868MHzRfPath = 2;
-constexpr float kFskFrequencyMHz = 868.286f;
+constexpr FreqChoice kFskFreqChoices[] = {
+    {868.200f, "868.200 MHz"},
+    {868.230f, "868.230 MHz"},
+    {868.260f, "868.260 MHz"},
+    {868.286f, "868.286 MHz"},
+    {868.310f, "868.310 MHz"},
+    {868.340f, "868.340 MHz"},
+    {868.370f, "868.370 MHz"},
+};
+constexpr uint8_t kFskFreqChoiceCount = sizeof(kFskFreqChoices) / sizeof(kFskFreqChoices[0]);
+constexpr uint8_t kDefaultFskFreqIndex = 3;
 constexpr size_t kFskTimingCapacity = 256;
+constexpr uint16_t kDiagnosticCapacity = 4096;
+constexpr uint16_t kDiagnosticHistoryEdges = 128;
+constexpr uint32_t kDiagnosticWindowUs = 400000;
+constexpr uint32_t kClockedCarrierPollUs = 1000;
 constexpr uint32_t kMinValidPulseUs = 80;
 constexpr uint32_t kMaxValidPulseUs = 20000;
 constexpr uint32_t kSniffScreenIntervalMs = 250;
@@ -94,15 +125,32 @@ volatile uint32_t lastEdgeUs = 0;
 volatile uint32_t isrEdgeCount = 0;
 volatile uint32_t droppedEdges = 0;
 volatile bool captureFsk = false;
+volatile FskCapture fskCapture = FskCapture::Edges;
+uint32_t clockedCarrierPollUs = 0;
 int32_t fskTimings[kFskTimingCapacity];
 bool fskBurstTruncated = false;
+volatile PulseEvent diagnosticEdges[kDiagnosticCapacity];
+volatile uint16_t diagnosticWrite = 0;
+volatile uint16_t diagnosticCount = 0;
+volatile uint16_t diagnosticHistory = 0;
+volatile uint16_t diagnosticStart = 0;
+volatile uint32_t diagnosticTriggerUs = 0;
+volatile bool diagnosticTriggered = false;
 
 RadioMode currentMode = RadioMode::Receive;
 uint8_t currentFreqIndex = 1;
+uint8_t fskFreqIndex = kDefaultFskFreqIndex;
+float fskBandwidthKHz = kRxBandwidthKHz;
+float fskDeviationKHz = kFrequencyDeviationKHz;
+uint16_t fskBaud = kDefaultFskBaud;
 unsigned long lastBurstAtMs = 0;
 uint32_t burstCounter = 0;
 uint32_t rxCounter = 0;
 String burstPrefix = kDefaultTxPrefix;
+String serialCommandLine;
+bool discardSerialCommand = false;
+constexpr size_t kSerialCommandLimit = 256;
+
 
 String lastRxPayload;
 float lastRxRssi = 0.0f;
@@ -141,12 +189,12 @@ bool isSniffMode()
 
 inline float currentFrequencyMHz()
 {
-    return currentMode == RadioMode::SniffFsk ? kFskFrequencyMHz : kFreqChoices[currentFreqIndex].mhz;
+    return currentMode == RadioMode::SniffFsk ? kFskFreqChoices[fskFreqIndex].mhz : kFreqChoices[currentFreqIndex].mhz;
 }
 
 inline const char* currentFrequencyLabel()
 {
-    return currentMode == RadioMode::SniffFsk ? "868.286 MHz" : kFreqChoices[currentFreqIndex].label;
+    return currentMode == RadioMode::SniffFsk ? kFskFreqChoices[fskFreqIndex].label : kFreqChoices[currentFreqIndex].label;
 }
 
 const char* modeLabel(const RadioMode mode)
@@ -171,10 +219,52 @@ void IRAM_ATTR onPacketReceived()
     packetReceived = true;
 }
 
+void IRAM_ATTR triggerFskDiagnostic(const uint32_t now)
+{
+    diagnosticStart = (diagnosticWrite + kDiagnosticCapacity - diagnosticHistory) % kDiagnosticCapacity;
+    diagnosticCount = diagnosticHistory;
+    diagnosticTriggerUs = now;
+    diagnosticTriggered = true;
+}
+
+void IRAM_ATTR bufferFskSample(const uint32_t now, const bool high, const bool carrierHigh)
+{
+    if (diagnosticCount == kDiagnosticCapacity ||
+        (diagnosticTriggered && now - diagnosticTriggerUs >= kDiagnosticWindowUs)) {
+        return;
+    }
+
+    volatile PulseEvent& edge = diagnosticEdges[diagnosticWrite];
+    edge.durationUs = now - lastEdgeUs;
+    edge.wasHigh = high;
+    edge.carrierHigh = carrierHigh;
+    lastEdgeUs = now;
+    diagnosticWrite = (diagnosticWrite + 1U) % kDiagnosticCapacity;
+    if (diagnosticTriggered) {
+        diagnosticCount++;
+    } else if (diagnosticHistory < kDiagnosticHistoryEdges) {
+        diagnosticHistory++;
+    }
+}
+
+void IRAM_ATTR onFskClock()
+{
+    // GDO2 data is set up by the CC1101 on the falling edge of GDO0.
+    bufferFskSample(micros(), digitalRead(BOARD_LORA_IO2), false);
+}
+
 void IRAM_ATTR onSniffEdge()
 {
     const uint32_t now = micros();
-    if (captureFsk && !digitalRead(BOARD_LORA_IO0)) {
+    const bool carrierHigh = captureFsk && digitalRead(BOARD_LORA_IO0);
+    if (fskCapture == FskCapture::Diagnostic) {
+        if (!diagnosticTriggered && carrierHigh) {
+            triggerFskDiagnostic(now);
+        }
+        bufferFskSample(now, !digitalRead(BOARD_LORA_IO2), carrierHigh);
+        return;
+    }
+    if (captureFsk && !carrierHigh) {
         return;
     }
     const uint32_t dur = now - lastEdgeUs;
@@ -193,6 +283,8 @@ void IRAM_ATTR onSniffEdge()
 #else
 void onPacketReceived() { packetReceived = true; }
 void onSniffEdge() {}
+void onFskClock() {}
+void triggerFskDiagnostic(uint32_t) {}
 #endif
 
 void triggerLedEffect(const LedEffect effect)
@@ -433,7 +525,7 @@ void redrawAll()
         } else if (backFocused) {
             drawFooter("BOOT=back  USER=freq");
         } else if (currentMode == RadioMode::SniffFsk) {
-            drawFooter("Press knob to stop");
+            drawFooter("USER=freq  BOOT=stop");
         } else {
             drawFooter("USER=freq  BOOT=mode");
         }
@@ -468,14 +560,45 @@ void printHelp()
     Serial.println(F("  tx                - send a test packet every second"));
     Serial.println(F("  sniff             - raw OOK pulse sniffer"));
     Serial.println(F("  sniff-fsk         - Salus FSK timings to USB serial"));
+    Serial.println(F("  sniff-fsk-diag    - repeat buffered FSK edge captures until stopped"));
+    Serial.println(F("  sniff-fsk-clock   - capture FSK bits using the recovered clock"));
     Serial.println(F("  send <text>       - send one packet immediately"));
-    Serial.println(F("  freq 315|433|868  - switch frequency"));
+    Serial.println(F("  freq 315|433|868  - switch packet/OOK frequency"));
+    Serial.println(F("  freq 868.286      - select an FSK capture frequency"));
+    Serial.println(F("  freq list         - list FSK capture frequencies"));
+    Serial.println(F("  bw 81.3           - select FSK receive bandwidth in kHz"));
+    Serial.println(F("  bw list           - list FSK receive bandwidths"));
+    Serial.println(F("  baud 2400         - select FSK receive symbol rate"));
+    Serial.println(F("  baud list         - list FSK receive symbol rates"));
+    Serial.println(F("  dev 10            - set expected FSK deviation in kHz"));
+    Serial.println(F("  dev               - show expected FSK deviation"));
     Serial.println(F("  prefix <text>     - change periodic TX message prefix"));
     Serial.println(F("Hardware controls:"));
     Serial.println(F("  USER key          - cycle frequency"));
     Serial.println(F("  BOOT key          - cycle RX -> TX -> OOK -> FSK"));
     Serial.println(F("  Encoder rotate    - focus BACK"));
     Serial.println();
+}
+
+void printFskDeviation()
+{
+    Serial.print(F("[CC1101] FSK deviation: "));
+    Serial.print(fskDeviationKHz, 3);
+    Serial.print(F(" kHz requested"));
+    if (currentMode == RadioMode::SniffFsk) {
+        const int reg = radio.SPIgetRegValue(RADIOLIB_CC1101_REG_DEVIATN);
+        if (reg >= 0) {
+            // RadioLib's deviation getter in this version does not implement the datasheet formula.
+            const unsigned exponent = (reg >> 4) & 0x07;
+            const unsigned mantissa = reg & 0x07;
+            const float programmedKHz = (RADIOLIB_CC1101_CRYSTAL_FREQ * 1000.0f / 131072.0f)
+                * (8U + mantissa) * (1U << exponent);
+            Serial.print(F(", "));
+            Serial.print(programmedKHz, 3);
+            Serial.print(F(" kHz programmed"));
+        }
+    }
+    Serial.println('.');
 }
 
 void printStatus()
@@ -489,15 +612,29 @@ void printStatus()
     Serial.print(F("[CC1101] Modulation:  "));
     Serial.println(currentMode == RadioMode::SniffFsk || !kUseOok ? F("2-FSK") : F("OOK"));
     Serial.print(F("[CC1101] Bit rate:    "));
-    Serial.print(kBitRateKbps, 1);
+    const float activeBitRate = currentMode == RadioMode::SniffFsk ? fskBaud / 1000.0f :
+        currentMode == RadioMode::SniffOok ? kSniffBitRateKbps : kBitRateKbps;
+    Serial.print(activeBitRate, 1);
     Serial.println(F(" kbps"));
     Serial.print(F("[CC1101] RX BW:       "));
-    Serial.print(kRxBandwidthKHz, 1);
+    const float activeBandwidth = currentMode == RadioMode::SniffFsk ? fskBandwidthKHz :
+        currentMode == RadioMode::SniffOok ? kSniffRxBwKHz : kRxBandwidthKHz;
+    Serial.print(activeBandwidth, 1);
     Serial.println(F(" kHz"));
+    printFskDeviation();
     if (currentMode == RadioMode::SniffFsk) {
-        Serial.println(F("[CC1101] Output:      FSK_RAW over USB serial"));
+        Serial.println(fskCapture == FskCapture::Clocked
+                           ? F("[CC1101] Output:      FSK_BITS over USB serial")
+                           : F("[CC1101] Output:      FSK_RAW over USB serial"));
         return;
     }
+    Serial.print(F("[CC1101] FSK preset:  "));
+    Serial.println(kFskFreqChoices[fskFreqIndex].label);
+    Serial.print(F("[CC1101] FSK RX BW:   "));
+    Serial.print(fskBandwidthKHz, 1);
+    Serial.println(F(" kHz"));
+    Serial.print(F("[CC1101] FSK baud:    "));
+    Serial.println(fskBaud);
     Serial.print(F("[CC1101] Sync word:   0x"));
     Serial.print(kSyncWordHigh, HEX);
     Serial.print(F(" 0x"));
@@ -616,14 +753,86 @@ bool initRadio()
 void drainFskBuffer();
 void finishFskBurst();
 
+void resetFskDiagnostic()
+{
+    diagnosticWrite = 0;
+    diagnosticCount = 0;
+    diagnosticHistory = 0;
+    diagnosticStart = 0;
+    diagnosticTriggerUs = 0;
+    diagnosticTriggered = false;
+    clockedCarrierPollUs = 0;
+}
+
+void printFskDiagnostic()
+{
+    const uint16_t count = diagnosticCount;
+    if (!diagnosticTriggered) {
+        Serial.println(F("[CC1101] Diagnostic stopped before a carrier trigger."));
+        return;
+    }
+
+    const bool full = count == kDiagnosticCapacity;
+    if (fskCapture == FskCapture::Clocked) {
+        uint32_t maxClockGapUs = 0;
+        for (uint16_t i = 1; i < count; ++i) {
+            const uint32_t gapUs = diagnosticEdges[(diagnosticStart + i) % kDiagnosticCapacity].durationUs;
+            maxClockGapUs = max(maxClockGapUs, gapUs);
+        }
+        Serial.printf("[CC1101] Clocked capture: %u bits, %u before carrier poll, max_clock_gap_us=%lu, buffer_full=%u.\n",
+                      static_cast<unsigned>(count), static_cast<unsigned>(diagnosticHistory),
+                      static_cast<unsigned long>(maxClockGapUs), static_cast<unsigned>(full));
+        for (uint16_t i = 0; i < count; ++i) {
+            if (i % kFskTimingCapacity == 0) {
+                Serial.printf("FSK_BITS offset=%u bits=", static_cast<unsigned>(i));
+            }
+            Serial.print(diagnosticEdges[(diagnosticStart + i) % kDiagnosticCapacity].wasHigh ? '1' : '0');
+            if ((i + 1U) % kFskTimingCapacity == 0 || i + 1U == count) {
+                Serial.println();
+                yield();
+            }
+        }
+        return;
+    }
+
+    Serial.printf("[CC1101] Diagnostic captured %u edges, %u before trigger, buffer_full=%u.\n",
+                  static_cast<unsigned>(count), static_cast<unsigned>(diagnosticHistory),
+                  static_cast<unsigned>(full));
+    // Keep serial lines bounded. Rows are consecutive parts of the same capture.
+    for (uint16_t offset = 0; offset < count; offset += kFskTimingCapacity) {
+        const uint16_t length = min(static_cast<uint16_t>(kFskTimingCapacity),
+                                    static_cast<uint16_t>(count - offset));
+        Serial.printf("FSK_RAW burst=%lu truncated=%u timings_us=",
+                      static_cast<unsigned long>(++burstCount),
+                      static_cast<unsigned>(full && offset + length == count));
+        for (uint16_t i = 0; i < length; ++i) {
+            const volatile PulseEvent& edge =
+                diagnosticEdges[(diagnosticStart + offset + i) % kDiagnosticCapacity];
+            Serial.printf("%s%s%lu", i == 0 ? "" : ",", edge.wasHigh ? "" : "-",
+                          static_cast<unsigned long>(edge.durationUs));
+        }
+        Serial.print(F(" carrier_at_edge="));
+        for (uint16_t i = 0; i < length; ++i) {
+            Serial.print(diagnosticEdges[(diagnosticStart + offset + i) % kDiagnosticCapacity].carrierHigh ? '1' : '0');
+        }
+        Serial.println();
+        yield();
+    }
+}
+
 void leaveSniffMode(const bool wasFsk)
 {
     detachInterrupt(digitalPinToInterrupt(BOARD_LORA_IO0));
     detachInterrupt(digitalPinToInterrupt(BOARD_LORA_IO2));
 
     if (wasFsk) {
-        drainFskBuffer();
-        finishFskBurst();
+        if (fskCapture != FskCapture::Edges) {
+            printFskDiagnostic();
+            fskCapture = FskCapture::Edges;
+        } else {
+            drainFskBuffer();
+            finishFskBurst();
+        }
         Serial.println(F("[CC1101] FSK capture stopped."));
     }
 
@@ -693,7 +902,17 @@ void enterBurstTransmitMode()
     Serial.println(F("[CC1101] Mode switched to TX burst."));
 }
 
-bool enterSniffMode(const RadioMode mode = RadioMode::SniffOok)
+void attachSniffInterrupt()
+{
+    if (fskCapture == FskCapture::Clocked) {
+        attachInterrupt(digitalPinToInterrupt(BOARD_LORA_IO0), onFskClock, RISING);
+    } else {
+        attachInterrupt(digitalPinToInterrupt(BOARD_LORA_IO2), onSniffEdge, CHANGE);
+    }
+}
+
+bool enterSniffMode(const RadioMode mode = RadioMode::SniffOok,
+                    const FskCapture capture = FskCapture::Edges)
 {
     detachInterrupt(digitalPinToInterrupt(BOARD_LORA_IO0));
     detachInterrupt(digitalPinToInterrupt(BOARD_LORA_IO2));
@@ -701,6 +920,8 @@ bool enterSniffMode(const RadioMode mode = RadioMode::SniffOok)
     currentMode = mode;
     const bool fsk = mode == RadioMode::SniffFsk;
     captureFsk = fsk;
+    fskCapture = fsk ? capture : FskCapture::Edges;
+    const bool clocked = fskCapture == FskCapture::Clocked;
     needFullRedraw = true;
     screenDirty = true;
 
@@ -708,6 +929,7 @@ bool enterSniffMode(const RadioMode mode = RadioMode::SniffOok)
     pulseTail = 0;
     droppedEdges = 0;
     fskBurstTruncated = false;
+    resetFskDiagnostic();
     lastEdgeUs = micros();
     isrEdgeCount = 0;
     totalEdges = 0;
@@ -737,13 +959,13 @@ bool enterSniffMode(const RadioMode mode = RadioMode::SniffOok)
         state = radio.setOOK(!fsk);
     }
     if (state == RADIOLIB_ERR_NONE) {
-        state = radio.setRxBandwidth(fsk ? kRxBandwidthKHz : kSniffRxBwKHz);
+        state = radio.setRxBandwidth(fsk ? fskBandwidthKHz : kSniffRxBwKHz);
     }
     if (state == RADIOLIB_ERR_NONE) {
-        state = radio.setBitRate(fsk ? kBitRateKbps : kSniffBitRateKbps);
+        state = radio.setBitRate(fsk ? fskBaud / 1000.0f : kSniffBitRateKbps);
     }
     if (state == RADIOLIB_ERR_NONE && fsk) {
-        state = radio.setFrequencyDeviation(kFrequencyDeviationKHz);
+        state = radio.setFrequencyDeviation(fskDeviationKHz);
     }
     if (state != RADIOLIB_ERR_NONE) {
         Serial.printf("[CC1101] Sniff setup failed: %d\n", state);
@@ -752,9 +974,15 @@ bool enterSniffMode(const RadioMode mode = RadioMode::SniffOok)
     }
 
     radio.SPIsetRegValue(kCcRegMdmCfg2, 0x00, 2, 0);
-    radio.SPIsetRegValue(kCcRegIocfg0, fsk ? kCcGdoCarrierSense : kCcGdoSerialDataAsync);
-    radio.SPIsetRegValue(kCcRegIocfg2, kCcGdoSerialDataAsync);
-    radio.SPIsetRegValue(kCcRegPktCtrl0, kCcPktCtrl0AsyncSerial | 0x02);
+    if (clocked) {
+        radio.SPIsetRegValue(kCcRegIocfg0, kCcGdoSerialClock);
+        radio.SPIsetRegValue(kCcRegIocfg2, kCcGdoSerialDataSync);
+        radio.SPIsetRegValue(kCcRegPktCtrl0, kCcPktCtrl0SyncSerial | 0x02);
+    } else {
+        radio.SPIsetRegValue(kCcRegIocfg0, fsk ? kCcGdoCarrierSense : kCcGdoSerialDataAsync);
+        radio.SPIsetRegValue(kCcRegIocfg2, kCcGdoSerialDataAsync);
+        radio.SPIsetRegValue(kCcRegPktCtrl0, kCcPktCtrl0AsyncSerial | 0x02);
+    }
 
     (void)radio.SPIsendCommand(kCcCmdSidle);
     (void)radio.SPIsendCommand(kCcCmdSfrx);
@@ -762,12 +990,24 @@ bool enterSniffMode(const RadioMode mode = RadioMode::SniffOok)
 
     pinMode(BOARD_LORA_IO0, INPUT);
     pinMode(BOARD_LORA_IO2, INPUT);
-    lastEdgeUs = micros() - (fsk ? kFskBurstGapUs : 0U);
-    attachInterrupt(digitalPinToInterrupt(BOARD_LORA_IO2), onSniffEdge, CHANGE);
-
     Serial.print(fsk ? F("[CC1101] FSK capture started @ ") : F("[CC1101] Mode switched to OOK sniff @ "));
     Serial.print(currentFrequencyMHz(), 3);
     Serial.println(F(" MHz."));
+    if (fsk) {
+        Serial.print(F("[CC1101] FSK RX bandwidth: "));
+        Serial.print(fskBandwidthKHz, 1);
+        Serial.println(F(" kHz."));
+        Serial.print(F("[CC1101] FSK baud: "));
+        Serial.println(fskBaud);
+        printFskDeviation();
+    }
+    if (clocked) {
+        Serial.println(F("[CC1101] Clocked capture armed. Waiting for carrier."));
+    } else if (fskCapture == FskCapture::Diagnostic) {
+        Serial.println(F("[CC1101] Diagnostic armed. Records, prints, and re-arms until stopped."));
+    }
+    lastEdgeUs = micros() - (fsk && fskCapture == FskCapture::Edges ? kFskBurstGapUs : 0U);
+    attachSniffInterrupt();
     return true;
 }
 
@@ -825,7 +1065,7 @@ bool reinitializeRadioForCurrentMode()
         return enterReceiveMode();
     }
     if (isSniffMode()) {
-        return enterSniffMode(currentMode);
+        return enterSniffMode(currentMode, fskCapture);
     }
 
     enterBurstTransmitMode();
@@ -955,7 +1195,29 @@ void drainFskBuffer()
 void drainSniffBuffer()
 {
     if (currentMode == RadioMode::SniffFsk) {
-        drainFskBuffer();
+        if (fskCapture != FskCapture::Edges) {
+            const bool clocked = fskCapture == FskCapture::Clocked;
+            const uint32_t now = micros();
+            if (clocked && !diagnosticTriggered && now - clockedCarrierPollUs >= kClockedCarrierPollUs) {
+                clockedCarrierPollUs = now;
+                board_spi_deselect_all();
+                if (radio.SPIreadRegister(RADIOLIB_CC1101_REG_PKTSTATUS) & RADIOLIB_CC1101_CS) {
+                    noInterrupts();
+                    triggerFskDiagnostic(micros());
+                    interrupts();
+                }
+            }
+            if (diagnosticTriggered &&
+                (diagnosticCount == kDiagnosticCapacity || micros() - diagnosticTriggerUs >= kDiagnosticWindowUs)) {
+                detachInterrupt(digitalPinToInterrupt(clocked ? BOARD_LORA_IO0 : BOARD_LORA_IO2));
+                printFskDiagnostic();
+                resetFskDiagnostic();
+                lastEdgeUs = micros();
+                attachSniffInterrupt();
+            }
+        } else {
+            drainFskBuffer();
+        }
         return;
     }
     if (!isSniffMode()) {
@@ -1080,6 +1342,27 @@ bool parseFrequencyToIndex(const String& input, uint8_t& outIndex)
     return false;
 }
 
+void printFskFrequencies()
+{
+    Serial.println(F("[CC1101] FSK presets (MHz):"));
+    for (const auto& choice : kFskFreqChoices) {
+        Serial.println(choice.mhz, 3);
+    }
+}
+
+void selectFskFrequency(const uint8_t index)
+{
+    if (currentMode == RadioMode::SniffFsk && index != fskFreqIndex) {
+        fskFreqIndex = index;
+        (void)enterSniffMode(RadioMode::SniffFsk, fskCapture);
+        return;
+    }
+
+    fskFreqIndex = index;
+    Serial.print(F("[CC1101] FSK preset: "));
+    Serial.println(kFskFreqChoices[fskFreqIndex].label);
+}
+
 void handleCommand(String line)
 {
     line.trim();
@@ -1115,9 +1398,15 @@ void handleCommand(String line)
         return;
     }
 
-    if (line.equalsIgnoreCase("sniff-fsk")) {
-        if (currentMode != RadioMode::SniffFsk) {
-            (void)enterSniffMode(RadioMode::SniffFsk);
+    if (line.equalsIgnoreCase("sniff-fsk") || line.equalsIgnoreCase("sniff-fsk-diag") ||
+        line.equalsIgnoreCase("sniff-fsk-clock")) {
+        const FskCapture capture = line.equalsIgnoreCase("sniff-fsk-clock") ? FskCapture::Clocked :
+            line.equalsIgnoreCase("sniff-fsk-diag") ? FskCapture::Diagnostic : FskCapture::Edges;
+        if (currentMode != RadioMode::SniffFsk || fskCapture != capture) {
+            if (currentMode == RadioMode::SniffFsk) {
+                leaveSniffMode(true);
+            }
+            (void)enterSniffMode(RadioMode::SniffFsk, capture);
         }
         return;
     }
@@ -1155,14 +1444,107 @@ void handleCommand(String line)
         return;
     }
 
-    if (line.startsWith("freq ")) {
-        if (currentMode == RadioMode::SniffFsk) {
-            Serial.println(F("[CC1101] FSK capture is fixed at 868.286 MHz."));
+    if (line.equalsIgnoreCase("dev")) {
+        printFskDeviation();
+        return;
+    }
+
+    if (line.startsWith("dev ")) {
+        String deviation = line.substring(4);
+        deviation.trim();
+        const char* input = deviation.c_str();
+        char* end = nullptr;
+        const float requested = strtof(input, &end);
+        if (end == input || *end != '\0' ||
+            !(requested >= kMinFskDeviationKHz && requested <= kMaxFskDeviationKHz)) {
+            Serial.println(F("[CC1101] Use dev <kHz> between 1.587 and 380.8."));
             return;
         }
+
+        const bool changed = fskDeviationKHz != requested;
+        fskDeviationKHz = requested;
+        if (changed && currentMode == RadioMode::SniffFsk) {
+            (void)enterSniffMode(RadioMode::SniffFsk, fskCapture);
+        } else {
+            printFskDeviation();
+        }
+        return;
+    }
+
+    if (line.startsWith("baud ")) {
+        String baud = line.substring(5);
+        baud.trim();
+        for (const uint16_t choice : kFskBaudChoices) {
+            if (baud.equals(String(choice))) {
+                const bool changed = fskBaud != choice;
+                fskBaud = choice;
+                if (changed && currentMode == RadioMode::SniffFsk) {
+                    (void)enterSniffMode(RadioMode::SniffFsk, fskCapture);
+                } else {
+                    Serial.print(F("[CC1101] FSK baud: "));
+                    Serial.println(fskBaud);
+                }
+                return;
+            }
+        }
+        if (!baud.equalsIgnoreCase("list")) {
+            Serial.println(F("[CC1101] Unsupported FSK baud rate."));
+        }
+        Serial.println(F("[CC1101] FSK receive symbol rates (baud):"));
+        for (const uint16_t choice : kFskBaudChoices) {
+            Serial.println(choice);
+        }
+        return;
+    }
+
+    if (line.startsWith("bw ")) {
+        String bandwidth = line.substring(3);
+        bandwidth.trim();
+        if (!bandwidth.equalsIgnoreCase("list")) {
+            const char* input = bandwidth.c_str();
+            char* end = nullptr;
+            const float requested = strtof(input, &end);
+            if (end != input && *end == '\0') {
+                for (const float choice : kFskBandwidthChoicesKHz) {
+                    if (fabsf(requested - choice) <= 0.051f) {
+                        const bool changed = fskBandwidthKHz != choice;
+                        fskBandwidthKHz = choice;
+                        if (changed && currentMode == RadioMode::SniffFsk) {
+                            (void)enterSniffMode(RadioMode::SniffFsk, fskCapture);
+                        } else {
+                            Serial.print(F("[CC1101] FSK RX bandwidth: "));
+                            Serial.print(fskBandwidthKHz, 1);
+                            Serial.println(F(" kHz."));
+                        }
+                        return;
+                    }
+                }
+            }
+            Serial.println(F("[CC1101] Unsupported FSK receive bandwidth."));
+        }
+        Serial.println(F("[CC1101] FSK receive bandwidths (kHz):"));
+        for (const float choice : kFskBandwidthChoicesKHz) {
+            Serial.println(choice, 1);
+        }
+        return;
+    }
+
+    if (line.startsWith("freq ")) {
+        String frequency = line.substring(5);
+        frequency.trim();
+        if (frequency.equalsIgnoreCase("list")) {
+            printFskFrequencies();
+            return;
+        }
+        for (uint8_t i = 0; i < kFskFreqChoiceCount; ++i) {
+            if (frequency.equals(String(kFskFreqChoices[i].mhz, 3))) {
+                selectFskFrequency(i);
+                return;
+            }
+        }
         uint8_t newIndex = 0;
-        if (!parseFrequencyToIndex(line.substring(5), newIndex)) {
-            Serial.println(F("[CC1101] Unsupported frequency. Use 315, 433 or 868."));
+        if (currentMode == RadioMode::SniffFsk || !parseFrequencyToIndex(frequency, newIndex)) {
+            Serial.println(F("[CC1101] Unsupported frequency. Use freq list for FSK presets."));
             return;
         }
 
@@ -1182,12 +1564,32 @@ void handleCommand(String line)
 
 void pollSerialCommands()
 {
-    if (!Serial.available()) {
-        return;
+    for (size_t i = 0; i < kSerialCommandLimit && Serial.available(); ++i) {
+        const int ch = Serial.read();
+        if (ch < 0) {
+            return;
+        }
+        if (ch == '\r' || ch == '\n') {
+            if (discardSerialCommand) {
+                Serial.println(F("[CC1101] Serial command too long."));
+            } else if (serialCommandLine.length() != 0) {
+                handleCommand(serialCommandLine);
+            }
+            serialCommandLine = "";
+            discardSerialCommand = false;
+            return;
+        }
+        if (!discardSerialCommand) {
+            if (ch == '\b' || ch == 127) {
+                if (serialCommandLine.length() != 0) {
+                    serialCommandLine.remove(serialCommandLine.length() - 1);
+                }
+            } else if (serialCommandLine.length() == kSerialCommandLimit ||
+                       !serialCommandLine.concat(static_cast<char>(ch))) {
+                discardSerialCommand = true;
+            }
+        }
     }
-
-    String line = Serial.readStringUntil('\n');
-    handleCommand(line);
 }
 
 void handleBurstTransmit()
@@ -1209,6 +1611,10 @@ void handleBurstTransmit()
 
 void cycleFrequency()
 {
+    if (currentMode == RadioMode::SniffFsk) {
+        selectFskFrequency((fskFreqIndex + 1U) % kFskFreqChoiceCount);
+        return;
+    }
     currentFreqIndex = (currentFreqIndex + 1U) % kFreqChoiceCount;
     Serial.print(F("[CC1101] USER key -> freq "));
     Serial.println(currentFrequencyLabel());
@@ -1243,6 +1649,8 @@ void init()
     burstCounter = 0;
     rxCounter = 0;
     burstPrefix = kDefaultTxPrefix;
+    serialCommandLine = "";
+    discardSerialCommand = false;
     lastRxPayload = "";
     lastRxRssi = 0.0f;
     lastRxLqi = 0;
@@ -1297,7 +1705,7 @@ void update()
 
     pollSerialCommands();
 
-    if (takeUserButton() && !backFocused && currentMode != RadioMode::SniffFsk) {
+    if (takeUserButton() && !backFocused) {
         cycleFrequency();
     }
 
