@@ -78,12 +78,12 @@ void buildSalusPayload(const uint8_t openMask, const bool on,
     payload[5] = kSalusTailByte;
 }
 
-bool sendHeatPayload(const uint8_t (&payload)[kSalusPayloadBytes], const float baudKbps,
-                     const float devKHz)
+page_cc1101::TxResult sendHeatPayload(const uint8_t (&payload)[kSalusPayloadBytes], const float baudKbps,
+                                     const float devKHz, const bool cancelHeat = false)
 {
     uint8_t airBytes[kSalusPayloadBytes + 1] = {0xAA};
     memcpy(airBytes + 1, payload, sizeof(payload));
-    return page_cc1101::sendSalusFrame(airBytes, sizeof(airBytes), kSalusTxFreqMHz, baudKbps, devKHz);
+    return page_cc1101::sendSalusFrame(airBytes, sizeof(airBytes), kSalusTxFreqMHz, baudKbps, devKHz, cancelHeat);
 }
 
 void formatPayloadHex(const uint8_t (&payload)[kSalusPayloadBytes],
@@ -124,12 +124,13 @@ void drawRow(const char* label, const bool selected, const int16_t x,
 }
 }  // namespace
 
-bool sendThermostatHeatRequest(const bool on, const uint8_t openMask)
+page_cc1101::TxResult sendThermostatHeatRequest(const bool on, const uint8_t openMask,
+                                               const bool cancelHeat)
 {
     uint8_t payload[kSalusPayloadBytes];
     buildSalusPayload(openMask, on, payload);
     return sendHeatPayload(payload, kSalusTxBaudChoices[kSalusTxBaudDefault] / 1000.0f,
-                           kSalusTxDevDefaultKHz);
+                           kSalusTxDevDefaultKHz, cancelHeat);
 }
 
 void init()
@@ -217,12 +218,15 @@ void update()
         formatSalusFrameBits(payload, frameBits);
         if (radioTxEnabled) {
             const float baudKbps = static_cast<float>(kSalusTxBaudChoices[txBaudIndex]) / 1000.0f;
-            const bool sent = sendHeatPayload(payload, baudKbps, txDevKHz);
+            const auto result = sendHeatPayload(payload, baudKbps, txDevKHz);
+            const char* status = result == page_cc1101::TxResult::Sent ? "RF sent." :
+                result == page_cc1101::TxResult::BudgetFull ? "Airtime budget full." : "RF send failed.";
             snprintf(lastAction, sizeof(lastAction), "%s %s%s", heat, payloadHex,
-                     sent ? "" : " TX-FAIL");
+                     result == page_cc1101::TxResult::Sent ? "" :
+                     result == page_cc1101::TxResult::BudgetFull ? " TX-HELD" : " TX-FAIL");
             Serial.printf("[Salus] Heat %s, jumpers=%s. Payload %s, frame bits %s. %.3f MHz %g kbps %g kHz dev. %s\n",
                           heat, pattern, payloadHex, frameBits, kSalusTxFreqMHz, baudKbps,
-                          txDevKHz, sent ? "RF sent." : "RF send failed.");
+                          txDevKHz, status);
         } else {
             snprintf(lastAction, sizeof(lastAction), "%s %s", heat, payloadHex);
             Serial.printf("[Salus dry run] Heat %s, jumpers=%s. Payload %s. Frame bits %s. No RF sent.\n",

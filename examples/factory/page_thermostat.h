@@ -6,6 +6,7 @@ namespace page_thermostat {
 namespace {
 enum class View : uint8_t { Current, Target, Settings, Address, DutyCycle };
 enum class SendResult : uint8_t { NotAttempted, Sent, Failed };
+enum class PendingTx : uint8_t { None, On, Off };
 
 constexpr uint16_t kDefaultTarget = 200;
 constexpr uint16_t kMinTarget = 50;
@@ -14,17 +15,25 @@ constexpr int32_t kTargetStep = 5;
 constexpr float kHalfSwingC = 0.5f;
 constexpr uint32_t kSampleIntervalMs = 1000;
 constexpr uint32_t kTargetDisplayMs = 5000;
+constexpr uint32_t kTxNoticeMs = 2000;
 constexpr uint8_t kJumperCount = 5;
 constexpr uint8_t kDefaultOpenJumpers = page_salus::kThermostatOpenJumpers;
 constexpr uint8_t kDefaultDutyCycle = 1;
-constexpr uint32_t kRadioIntervalAtOnePercentMs = 60000;
 constexpr uint32_t kRadioRetryIntervalMs = 60000;
 constexpr uint32_t kRadioRefreshMs = 600000;
 constexpr const char* kDutyCycleLabels[] = {"Off", "1%", "2%", "3%", "4%", "5%"};
 constexpr uint8_t kDutyCycleCount = sizeof(kDutyCycleLabels) / sizeof(kDutyCycleLabels[0]);
 
+struct TxNotice {
+    const char* text;
+    uint16_t color;
+    uint32_t shownAtMs;
+    bool shown;
+};
+
 View view = View::Current;
 uint16_t target = kDefaultTarget;
+uint16_t activeTarget = kDefaultTarget;
 uint16_t savedTarget = kDefaultTarget;
 uint8_t openJumpers = kDefaultOpenJumpers;
 uint8_t savedOpenJumpers = kDefaultOpenJumpers;
@@ -34,9 +43,12 @@ bool radioEnabled = false;
 bool mayHaveRequestedHeat = false;
 bool lastRequestOn = false;
 SendResult lastSend = SendResult::NotAttempted;
+PendingTx pendingTx = PendingTx::None;
 bool refreshRequested = false;
 uint32_t lastRequestMs = 0;
 const char* radioMessage = nullptr;
+TxNotice txNotice{};
+bool retryWaitNoticePending = false;
 uint8_t cursor = 0;
 int32_t encSnapshot = 0;
 uint32_t lastSampleMs = 0;
@@ -48,17 +60,32 @@ bool samplingStarted = false;
 bool heatRequested = false;
 bool dirty = true;
 
+void flashTxNotice(const char* text, const uint16_t color)
+{
+    txNotice = {text, color, 0, false};
+    dirty = true;
+}
+
+void showRadioDisabledNotice()
+{
+    flashTxNotice(heatRequested ? "TX ON blocked: radio disabled" : "TX OFF blocked: radio disabled", TFT_ORANGE);
+}
+
 void updateDemand()
 {
+    const bool wasRequested = heatRequested;
     if (sampleError != nullptr) {
         heatRequested = false;
-        return;
+    } else {
+        const float targetC = activeTarget / 10.0f;
+        if (roomC <= targetC - kHalfSwingC) {
+            heatRequested = true;
+        } else if (roomC >= targetC + kHalfSwingC) {
+            heatRequested = false;
+        }
     }
-    const float targetC = target / 10.0f;
-    if (roomC <= targetC - kHalfSwingC) {
-        heatRequested = true;
-    } else if (roomC >= targetC + kHalfSwingC) {
-        heatRequested = false;
+    if (heatRequested != wasRequested && !radioEnabled && !mayHaveRequestedHeat) {
+        showRadioDisabledNotice();
     }
 }
 
@@ -75,33 +102,60 @@ void sample()
 void serviceRadio()
 {
     if (!radioEnabled && !mayHaveRequestedHeat) {
+        if (pendingTx != PendingTx::None) {
+            pendingTx = PendingTx::None;
+            radioMessage = nullptr;
+            dirty = true;
+        }
         return;
     }
 
     const bool requestOn = radioEnabled && heatRequested;
     const uint32_t now = millis();
     const uint32_t sinceAttempt = now - lastRequestMs;
-    if (!refreshRequested && lastSend == SendResult::Sent && requestOn == lastRequestOn &&
-        sinceAttempt < kRadioRefreshMs) {
+    const bool sameRequest = requestOn == lastRequestOn;
+    if (!refreshRequested && lastSend == SendResult::Sent && sameRequest && sinceAttempt < kRadioRefreshMs) {
+        if (pendingTx != PendingTx::None) {
+            pendingTx = PendingTx::None;
+            radioMessage = nullptr;
+            flashTxNotice("TX queue cleared", TFT_ORANGE);
+        }
         return;
     }
-    // Cancel a possible heat request immediately. Limit further attempts if OFF fails.
-    const bool cancelHeat = mayHaveRequestedHeat && !requestOn && lastRequestOn;
-    const uint32_t dutyIntervalMs = dutyCycle == 0 ? 0 : kRadioIntervalAtOnePercentMs / dutyCycle;
-    const uint32_t minIntervalMs = lastSend == SendResult::Failed
-        ? max(dutyIntervalMs, kRadioRetryIntervalMs) : dutyIntervalMs;
-    if (lastSend != SendResult::NotAttempted && sinceAttempt < minIntervalMs && !cancelHeat) {
+    if (lastSend == SendResult::Failed && sameRequest && sinceAttempt < kRadioRetryIntervalMs) {
+        if (retryWaitNoticePending && txNotice.text == nullptr) {
+            flashTxNotice("TX held: waiting to retry", TFT_ORANGE);
+            retryWaitNoticePending = false;
+        }
         return;
     }
 
+    const auto result = page_salus::sendThermostatHeatRequest(requestOn, openJumpers,
+                                                            !requestOn && mayHaveRequestedHeat);
+    if (result == page_cc1101::TxResult::BudgetFull) {
+        const auto next = requestOn ? PendingTx::On : PendingTx::Off;
+        if (next != pendingTx) {
+            pendingTx = next;
+            radioMessage = requestOn ? "TX ON queued" : "TX OFF queued";
+            flashTxNotice(requestOn ? "TX ON held: airtime budget" : "TX OFF held: airtime budget", TFT_ORANGE);
+        }
+        return;
+    }
+
+    pendingTx = PendingTx::None;
     refreshRequested = false;
     lastRequestOn = requestOn;
     lastRequestMs = now;
-    const bool sent = page_salus::sendThermostatHeatRequest(requestOn, openJumpers);
+    const bool sent = result == page_cc1101::TxResult::Sent;
     lastSend = sent ? SendResult::Sent : SendResult::Failed;
     mayHaveRequestedHeat = requestOn || (mayHaveRequestedHeat && !sent);
     radioMessage = sent ? nullptr : requestOn ? "ON send failed" : "OFF send failed; retry pending";
-    dirty = true;
+    retryWaitNoticePending = !sent;
+    if (sent) {
+        flashTxNotice(requestOn ? "TX ON sent" : "TX OFF sent", TFT_GREEN);
+    } else {
+        flashTxNotice(requestOn ? "TX ON failed" : "TX OFF failed", TFT_ORANGE);
+    }
 }
 
 bool stopRadio()
@@ -140,18 +194,24 @@ void drawRow(const char* label, const uint8_t index, const int16_t y, const int1
 }
 }  // namespace
 
+void loadDutyCycle()
+{
+    const uint8_t stored = gPrefsReady ? gPrefs.getUChar("thermoDuty", kDefaultDutyCycle) : kDefaultDutyCycle;
+    dutyCycle = stored < kDutyCycleCount ? stored : kDefaultDutyCycle;
+    savedDutyCycle = dutyCycle;
+    page_cc1101::setMaxDutyCycle(dutyCycle);
+}
+
 void init()
 {
     if (!samplingStarted) {
         if (gPrefsReady) {
             target = constrain(gPrefs.getUShort("thermoTarget", kDefaultTarget), kMinTarget, kMaxTarget);
             openJumpers = gPrefs.getUChar("thermoAddr", kDefaultOpenJumpers) & ((1U << kJumperCount) - 1U);
-            const uint8_t storedDutyCycle = gPrefs.getUChar("thermoDuty", kDefaultDutyCycle);
-            dutyCycle = storedDutyCycle < kDutyCycleCount ? storedDutyCycle : kDefaultDutyCycle;
             savedTarget = target;
             savedOpenJumpers = openJumpers;
-            savedDutyCycle = dutyCycle;
         }
+        activeTarget = target;
         samplingStarted = true;
         sample();
     }
@@ -164,6 +224,10 @@ void init()
 
 void tick()
 {
+    if (txNotice.shown && millis() - txNotice.shownAtMs >= kTxNoticeMs) {
+        txNotice = {};
+        dirty = true;
+    }
     if (samplingStarted && millis() - lastSampleMs >= kSampleIntervalMs) {
         sample();
     }
@@ -193,7 +257,7 @@ void update()
             if (view == View::Target) {
                 // Leaving the target screen for settings discards the
                 // uncommitted edit; the stored target stays in force.
-                target = savedTarget;
+                target = activeTarget;
             }
             saveSettings();
             view = View::Settings;
@@ -208,9 +272,14 @@ void update()
             view = View::Target;
             lastTargetInputMs = millis();
         } else if (view == View::Target && millis() - lastTargetInputMs >= kTargetDisplayMs) {
+            const bool changed = target != activeTarget;
+            activeTarget = target;
             saveSettings();
             updateDemand();
-            refreshRequested = true;
+            refreshRequested |= changed;
+            if (changed && !radioEnabled && !mayHaveRequestedHeat) {
+                showRadioDisabledNotice();
+            }
             view = View::Current;
         } else {
             return;
@@ -240,6 +309,7 @@ void update()
             openJumpers ^= 1U << cursor;
         } else if (view == View::DutyCycle) {
             dutyCycle = cursor;
+            page_cc1101::setMaxDutyCycle(dutyCycle);
             saveSettings();
             view = View::Settings;
             cursor = 1;
@@ -298,6 +368,14 @@ void render()
             (heatRequested ? "Simulated heat demand: ON" : "Simulated heat demand: OFF");
         gSubPageGfx.drawCentreString(radioMessage != nullptr ? radioMessage :
             sampleError != nullptr ? sampleError : demand, center, 116, 1);
+        if (txNotice.text != nullptr) {
+            if (!txNotice.shown) {
+                txNotice.shownAtMs = millis();
+                txNotice.shown = true;
+            }
+            gSubPageGfx.setTextColor(txNotice.color, kUiBg);
+            gSubPageGfx.drawCentreString(txNotice.text, center, 134, 1);
+        }
         drawPageFooter("TURN=target  PRESS=settings  USER=back");
     } else if (view == View::Settings) {
         drawPageHeader("Thermostat Settings", TFT_CYAN);
@@ -341,5 +419,6 @@ void render()
 void deinit()
 {
     saveSettings();
+    txNotice = {};
 }
 }  // namespace page_thermostat

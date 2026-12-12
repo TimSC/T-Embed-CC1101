@@ -1,6 +1,10 @@
 #pragma once
 
+#include "tx_airtime.h"
+
 namespace page_cc1101 {
+
+enum class TxResult : uint8_t { Sent, Failed, BudgetFull };
 
 namespace {
 struct FreqChoice {
@@ -1011,8 +1015,43 @@ bool enterSniffMode(const RadioMode mode = RadioMode::SniffOok,
     return true;
 }
 
+TxAirtime txAirtime;
+uint8_t maxDutyCycle = 1;
+constexpr uint8_t kSalusTxRepeats = 3;
+
+uint32_t reservePacketMs(const size_t bytes, const float baudKbps)
+{
+    // RadioLib waits for TX start and TX end, each with a 5 ms + 5x payload timeout.
+    return 2 * (7 + static_cast<uint32_t>(ceilf(bytes * 40.0f / baudKbps)));
+}
+
+bool isBudgetBand(const float frequencyMHz)
+{
+    return frequencyMHz >= 868.0f && frequencyMHz <= 868.6f;
+}
+
+bool reserveAirtime(const float frequencyMHz, const uint32_t requestedMs, const bool cancelHeat = false)
+{
+    // Leave space for one thermostat OFF burst at the dedicated rate.
+    const uint32_t offReserve = cancelHeat ? 0 : kSalusTxRepeats * reservePacketMs(7, 2.4f);
+    return !isBudgetBand(frequencyMHz) || txAirtime.fits(millis(), maxDutyCycle, requestedMs + offReserve);
+}
+
+void recordTransmission(const float frequencyMHz, const uint32_t startedUs)
+{
+    if (isBudgetBand(frequencyMHz)) {
+        const uint32_t elapsedUs = micros() - startedUs;
+        txAirtime.record(millis(), (elapsedUs + 999) / 1000);
+    }
+}
+
 bool sendOnePacket(String payload, const bool resumeRx)
 {
+    const float frequencyMHz = currentFrequencyMHz();
+    if (!reserveAirtime(frequencyMHz, reservePacketMs(payload.length(), kBitRateKbps))) {
+        Serial.println(F("[CC1101] TX held: airtime budget full."));
+        return false;
+    }
     board_spi_deselect_all();
     radio.clearPacketReceivedAction();
     radio.clearPacketSentAction();
@@ -1022,7 +1061,9 @@ bool sendOnePacket(String payload, const bool resumeRx)
     Serial.print(F("[CC1101] TX -> "));
     Serial.println(payload);
 
+    const uint32_t startedUs = micros();
     const int state = radio.transmit(payload);
+    recordTransmission(frequencyMHz, startedUs);
     if (state == RADIOLIB_ERR_NONE) {
         Serial.println(F("[CC1101] TX success."));
         triggerLedEffect(LedEffect::TxFlash);
@@ -1778,19 +1819,27 @@ bool probeHardware(String& reason)
     return ok;
 }
 
+void setMaxDutyCycle(const uint8_t percent)
+{
+    maxDutyCycle = percent;
+}
+
 // Transmits raw Salus frame bytes. The CC1101 prepends the sync word during
 // TX, so the sync word is set to 0xAAAA and airBytes carries the third
 // preamble byte followed by the payload. The packet-mode sync word is
 // restored afterwards. Modulation settings come from the caller so the
 // Salus menu can tune them on the device.
-bool sendSalusFrame(const uint8_t* airBytes, uint8_t length, float freqMHz,
-                    float baudKbps, float devKHz)
+TxResult sendSalusFrame(const uint8_t* airBytes, uint8_t length, float freqMHz,
+                        float baudKbps, float devKHz, const bool cancelHeat)
 {
+    if (!reserveAirtime(freqMHz, kSalusTxRepeats * reservePacketMs(length, baudKbps), cancelHeat)) {
+        return TxResult::BudgetFull;
+    }
     if (!radioReady) {
         radioReady = initRadio();
         if (!radioReady) {
             Serial.println(F("[CC1101] Radio init failed for Salus TX."));
-            return false;
+            return TxResult::Failed;
         }
     }
 
@@ -1803,7 +1852,7 @@ bool sendSalusFrame(const uint8_t* airBytes, uint8_t length, float freqMHz,
     // 868 MHz uses a different RF path than the packet-mode frequencies.
     if (!setRfPathForFrequencyIndex(k868MHzRfPath)) {
         Serial.println(F("[CC1101] RF path switch failed for Salus TX."));
-        return false;
+        return TxResult::Failed;
     }
 
     board_spi_deselect_all();
@@ -1813,7 +1862,7 @@ bool sendSalusFrame(const uint8_t* airBytes, uint8_t length, float freqMHz,
         radio.setFrequencyDeviation(devKHz) != RADIOLIB_ERR_NONE ||
         radio.setSyncWord(0xAA, 0xAA) != RADIOLIB_ERR_NONE) {
         Serial.println(F("[CC1101] Salus TX setup failed."));
-        return false;
+        return TxResult::Failed;
     }
 
     Serial.printf("[CC1101] Salus TX cfg: %.3f MHz, %g kbps, %g kHz dev\n",
@@ -1827,10 +1876,11 @@ bool sendSalusFrame(const uint8_t* airBytes, uint8_t length, float freqMHz,
 
     // The real thermostat repeats its burst roughly every 50 ms; repeat the
     // frame a few times so the boiler receiver has multiple chances to latch.
-    constexpr uint8_t kSalusTxRepeats = 3;
     int state = RADIOLIB_ERR_NONE;
     for (uint8_t i = 0; i < kSalusTxRepeats; ++i) {
+        const uint32_t startedUs = micros();
         state = radio.transmit(airBytes, length);
+        recordTransmission(freqMHz, startedUs);
         if (state != RADIOLIB_ERR_NONE) {
             Serial.print(F("[CC1101] Salus TX failed, code "));
             Serial.println(state);
@@ -1851,7 +1901,7 @@ bool sendSalusFrame(const uint8_t* airBytes, uint8_t length, float freqMHz,
     (void)radio.standby();
     (void)setRfPathForFrequencyIndex(currentFreqIndex);
     board_spi_deselect_all();
-    return state == RADIOLIB_ERR_NONE;
+    return state == RADIOLIB_ERR_NONE ? TxResult::Sent : TxResult::Failed;
 }
 
 }  // namespace page_cc1101

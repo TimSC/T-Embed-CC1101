@@ -962,6 +962,7 @@ void setup()
     Wire.setTimeOut(20);
 
     loadFactorySettings();
+    page_thermostat::loadDutyCycle();
 
     g.encBtn.pin = ENCODER_KEY;
     g.usrBtn.pin = BOARD_USER_KEY;

@@ -6,7 +6,7 @@ This firmware turns a LilyGO **T-Embed-CC1101** and an external **SHT41** sensor
 
 - LilyGO T-Embed-CC1101 with ESP32-S3.
 - An SHT41 temperature and humidity sensor connected to the board’s I²C bus at address `0x44`.
-- A Salus RT300RF receiver configured for the thermostat’s dedicated address if using live radio control. The project uses `01111` in jumper order 1–5, where `0` means open and `1` means connected.
+- A Salus RT300RF receiver configured for the thermostat’s dedicated address if using live radio control.
 
 See the [device README](README-device.md) for board details and the [Salus protocol notes](SalusRT300RF.md) for the capture and decoding results.
 
@@ -43,11 +43,13 @@ The target defaults to **20 °C**. The thermostat requests heat at **0.5 °C bel
 
 ## Radio behavior
 
-Radio TX starts disabled on boot. Enable it in the Thermostat settings to send live requests on `01111` at **868.286 MHz**. While enabled, the thermostat sends on demand changes and refreshes the current request every **10 minutes**. If heat may have been requested, disabling TX or leaving the Thermostat page initiates an OFF request. The display reports the requested state. It has no feedback from the boiler confirming that the boiler fired.
+Radio TX starts disabled on boot. Enable it in the Thermostat settings to send live requests at **868.286 MHz**. While enabled, the thermostat sends on demand changes and refreshes the current request every **10 minutes**. If heat may have been requested, disabling TX or leaving the Thermostat page initiates an OFF request. The display reports the requested state. It has no feedback from the boiler confirming that the boiler fired.
 
-**Max duty cycle** offers **Off** and **1% through 5%**, with **1%** as the default. The percentage controls conservative spacing between regular sends. **Off** removes that spacing limit. The firmware does not measure cumulative RF airtime. Select a setting appropriate to the rules where you operate.
+**Max duty cycle** offers **Off** and **1% through 5%**, with **1%** as the default. The CC1101 shares a rolling five-minute budget for sends in the 868.0–868.6 MHz band, including manual tests. The budget conservatively counts the time spent in each radio transmit call and leaves room for a thermostat OFF burst. **Off** disables throttling. The budget is held in RAM and starts empty at boot.
 
-**UK limit.** At 868.286 MHz, Ofcom IR 2030 entry **IR2030/1/16** allows up to **25 mW ERP** in the 868.0–868.6 MHz band. Under the duty-cycle option, the transmitter may be on air for at most **1% of any continuous hour (36 seconds)**, including repeats and refreshes. Ofcom also permits compliant spectrum-access and interference-mitigation techniques as an alternative. Menu settings do not change the limits that apply, and choosing **1%** does not by itself verify airtime or radiated power. [Ofcom IR 2030, entry 1/16](https://www.ofcom.org.uk/siteassets/resources/documents/spectrum/interface-requirements/ir-2030.pdf?v=426935#page=20)
+If the budget is full, the thermostat holds only the latest requested heat state. A new request replaces the pending one, and the display shows when TX is held. The 10-minute refresh timer runs independently of the airtime budget.
+
+**UK limit.** At 868.286 MHz, Ofcom IR 2030 entry **IR2030/1/16** allows up to **25 mW ERP** in the 868.0–868.6 MHz band. Under the duty-cycle option, the transmitter may be on air for at most **1% of any continuous hour (36 seconds)**, including repeats and refreshes. Ofcom also permits compliant spectrum-access and interference-mitigation techniques as an alternative. The firmware’s budget is an estimate. Compliance depends on actual airtime and radiated power. [Ofcom IR 2030, entry 1/16](https://www.ofcom.org.uk/siteassets/resources/documents/spectrum/interface-requirements/ir-2030.pdf?v=426935#page=20)
 
 ## Project layout
 
