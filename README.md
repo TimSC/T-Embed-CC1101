@@ -1,6 +1,8 @@
 # T-Embed Salus Thermostat
 
-This firmware turns a LilyGO **T-Embed-CC1101** and an external **SHT41** sensor into a local thermostat for a **Salus RT300RF** receiver. It builds on the LilyGO factory firmware, which provides the display, rotary dial, and hardware diagnostics. The Thermostat page reads room temperature and humidity, lets you set a target, and can send heat requests over the CC1101 radio.
+This firmware turns a LilyGO **T-Embed-CC1101** and an external **SHT41** sensor into a local thermostat for a **Salus RT300RF** receiver. It builds on the LilyGO factory firmware, which provides the display, rotary dial, and hardware diagnostics. The Thermostat page reads room temperature and humidity, lets you set a target, and can send heat requests over the CC1101 radio. The thermostat can be read and controlled via MQTT.
+
+Note that there may be variants or revisions that this firmware doesn't support. This project is mainly aimed at hobbyists that are not afraid to do some tinkering. Compatibility is not guaranteed.
 
 ## Hardware
 
