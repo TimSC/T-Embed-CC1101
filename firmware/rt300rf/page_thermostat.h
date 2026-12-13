@@ -3,6 +3,7 @@
 #include "sht41.h"
 #include "mqtt_settings_ui.h"
 #include "time_sync.h"
+#include "temperature_log.h"
 
 namespace page_thermostat {
 namespace {
@@ -377,6 +378,7 @@ void tick()
         }
     }
     serviceRadio();
+    temperature_log::tick(roomC, roomHumidityRh, sampleError == nullptr);
     thermostat_mqtt::tick(roomC, roomHumidityRh, sampleError == nullptr, lastSentHeat, activeTarget);
     const char* status = thermostat_mqtt::status();
     if (status != mqttStatus) {
@@ -411,6 +413,9 @@ void update()
     if (view == View::Time && ntpServerEditor.active()) {
         dirty |= ntpServerEditor.update(delta, press, back, saveNtpServer);
         return;
+    }
+    if (view == View::Time) {
+        temperature_log::pollSerial();
     }
 
     if (view == View::Current) {
@@ -460,6 +465,9 @@ void update()
         dirty = true;
     }
     if (back || (press && cursor == backRow)) {
+        if (view == View::Time) {
+            temperature_log::stopExport();
+        }
         saveSettings();
         if (view == View::Settings) {
             view = View::Current;
@@ -492,40 +500,55 @@ void update()
             saveSettings();
             view = View::Settings;
             cursor = kDutyRow;
-        } else if (cursor == kAddressRow) {
-            if (stopRadio()) {
-                view = View::Address;
-                cursor = 0;
-            }
-        } else if (cursor == kDutyRow) {
-            if (stopRadio()) {
-                view = View::DutyCycle;
-                cursor = dutyCycle;
-            }
-        } else if (cursor == kWifiRow) {
-            view = View::Wifi;
-            page_wifi::init();
-        } else if (cursor == kMqttRow) {
-            view = View::Mqtt;
-            cursor = 0;
-            mqtt_settings_ui::init();
-        } else if (cursor == kScreenRow) {
-            view = View::Screen;
-            cursor = 0;
-        } else if (cursor == kTimeRow) {
-            view = View::Time;
-            cursor = 0;
-            timeMenuError = nullptr;
-        } else if (cursor == kHardwareRow) {
-            enterHardwareTestMenu();
-        } else if (radioInUse()) {
-            (void)stopRadio();
         } else {
-            radioEnabled = true;
-            refreshRequested = true;
-            radioMessage = nullptr;
-            saveSettings();
-            serviceRadio();
+            switch (cursor) {
+                case kWifiRow:
+                    view = View::Wifi;
+                    page_wifi::init();
+                    break;
+                case kMqttRow:
+                    view = View::Mqtt;
+                    cursor = 0;
+                    mqtt_settings_ui::init();
+                    break;
+                case kRadioRow:
+                    if (radioInUse()) {
+                        stopRadio();
+                    } else {
+                        radioEnabled = true;
+                        refreshRequested = true;
+                        radioMessage = nullptr;
+                        saveSettings();
+                        serviceRadio();
+                    }
+                    break;
+                case kAddressRow:
+                    if (stopRadio()) {
+                        view = View::Address;
+                        cursor = 0;
+                    }
+                    break;
+                case kDutyRow:
+                    if (stopRadio()) {
+                        view = View::DutyCycle;
+                        cursor = dutyCycle;
+                    }
+                    break;
+                case kScreenRow:
+                    view = View::Screen;
+                    cursor = 0;
+                    break;
+                case kTimeRow:
+                    view = View::Time;
+                    cursor = 0;
+                    timeMenuError = nullptr;
+                    break;
+                case kHardwareRow:
+                    enterHardwareTestMenu();
+                    break;
+                default:
+                    break;
+            }
         }
         dirty = true;
     }
@@ -636,7 +659,7 @@ void render()
         const char* radioLabel = radioEnabled
             ? (lastSend == SendResult::NotAttempted && sampleError != nullptr ? "Radio TX  Waiting for sensor" : "Radio TX  Enabled")
             : (mayHaveRequestedHeat ? "Radio TX  Stopping" : "Radio TX  Disabled");
-        const char* labels[] = {"WiFi settings", "MQTT settings", radioLabel,
+        const char* const labels[kBackRow] = {"WiFi settings", "MQTT settings", radioLabel,
                                 "Channel (RF address)", label, "Screen", "Time", "Hardware test"};
         for (uint8_t row = 0; row < kBackRow; ++row) {
             drawRow(labels[row], row, 26 + row * 14, 13);
@@ -717,6 +740,7 @@ void resumeSettings()
 
 void deinit()
 {
+    temperature_log::stopExport();
     ntpServerEditor.finish();
     if (view == View::Wifi) {
         page_wifi::deinit();

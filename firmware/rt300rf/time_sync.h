@@ -177,6 +177,15 @@ bool isEnabled()
     return enabled;
 }
 
+uint32_t unixTime()
+{
+    if (!synchronized) {
+        return 0;
+    }
+    const time_t now = time(nullptr);
+    return now >= 946684800 && static_cast<uint64_t>(now) <= UINT32_MAX ? static_cast<uint32_t>(now) : 0;
+}
+
 const char* status()
 {
     if (!enabled) {

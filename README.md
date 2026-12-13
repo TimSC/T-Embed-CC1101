@@ -43,6 +43,10 @@ Open **Thermostat → Settings → Screen** to set the idle dimming delay and br
 
 Open **Thermostat → Settings → Time** to view the local clock, turn Wi‑Fi time sync on or off, choose a time zone, or select **Sync now**. Sync is enabled by default and the initial zone is UK / Ireland, with automatic seasonal clock changes. Both settings survive a reboot. Once synchronized, the clock continues running while the device is powered, including during a Wi‑Fi outage.
 
+After the first time sync, the thermostat stores one valid temperature and humidity reading per 10-minute UTC slot. It prefers a mounted microSD card and falls back to internal flash. The active log removes records older than 30 days. SD and flash keep separate history, and existing records stay on their original storage. A separate one-hour RAM log takes one valid reading per minute using elapsed time since boot and is cleared by a reboot.
+
+From the **Time** screen, use the USB serial monitor to enter `log history` for the active SD or flash log or `log recent` for the RAM log. Both export CSV with temperature in °C and humidity in % RH. The persistent log uses UTC Unix seconds and the RAM log uses seconds since boot. Enter `log cancel` to stop an export.
+
 Edit **Primary NTP** or **Fallback NTP** in the same menu to use a hostname or IPv4 address. The defaults are `pool.ntp.org` and `time.cloudflare.com`. Turn the dial to change a character, press **BOOT** or **USER** to move forward or back, and hold **BOOT** for two seconds to save. Hold **USER** to erase from the cursor onward. Saving restarts sync when Wi‑Fi time sync is enabled and connected. Leave the fallback blank to use only the primary.
 
 The target defaults to **20 °C**. The thermostat requests heat at **0.5 °C below** the target and cancels it at **0.5 °C above** the target. The target, jumper selection, and duty-cycle setting survive a restart.
