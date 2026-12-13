@@ -6,7 +6,7 @@ import subprocess
 
 
 PROJECT_DIR = Path(env["PROJECT_DIR"])
-FACTORY_DIR = PROJECT_DIR / "examples" / "factory"
+FACTORY_DIR = PROJECT_DIR / "firmware" / "rt300rf"
 GENERATED_CPP = FACTORY_DIR / "factory_build_info_autogen.cpp"
 sw_version = env.GetProjectOption("custom_sw_version", "dev")
 
@@ -64,5 +64,6 @@ const char kFactoryBuildStamp[] = "{build_stamp}";
     build_stamp=c_string_literal(build_stamp),
 )
 
-if not GENERATED_CPP.exists() or GENERATED_CPP.read_text(encoding="utf-8") != generated_cpp:
-    GENERATED_CPP.write_text(generated_cpp, encoding="utf-8")
+if Path(env.subst("$PROJECT_SRC_DIR")).resolve() == FACTORY_DIR.resolve():
+    if not GENERATED_CPP.exists() or GENERATED_CPP.read_text(encoding="utf-8") != generated_cpp:
+        GENERATED_CPP.write_text(generated_cpp, encoding="utf-8")

@@ -12,7 +12,7 @@ See the [device README](README-device.md) for board details and the [Salus proto
 
 ## Build and upload
 
-The PlatformIO project builds `examples/factory` with the `T_Embed_CC1101` environment. From the repository root, install PlatformIO if needed and run the build.
+The PlatformIO project builds `firmware/rt300rf` with the `T_Embed_CC1101` environment. From the repository root, install PlatformIO if needed and run the build.
 
 ```bash
 python3 -m venv .venv
@@ -63,9 +63,9 @@ If the budget is full, the thermostat holds only the latest requested heat state
 
 | Path | Contents |
 | --- | --- |
-| [`examples/factory/page_thermostat.h`](examples/factory/page_thermostat.h) | Thermostat UI, setpoint, and heat-request logic |
-| [`examples/factory/sht41.h`](examples/factory/sht41.h) | Shared SHT41 measurement code |
-| [`examples/factory/salus_tx.h`](examples/factory/salus_tx.h) | Salus frame construction and thermostat transmit adapter |
+| [`firmware/rt300rf/page_thermostat.h`](firmware/rt300rf/page_thermostat.h) | Thermostat UI, setpoint, and heat-request logic |
+| [`firmware/rt300rf/sht41.h`](firmware/rt300rf/sht41.h) | Shared SHT41 measurement code |
+| [`firmware/rt300rf/salus_tx.h`](firmware/rt300rf/salus_tx.h) | Salus frame construction and thermostat transmit adapter |
 | [`SalusRT300RF.md`](SalusRT300RF.md) | Protocol findings and receiver diagnostics |
 
 ## Wi-Fi

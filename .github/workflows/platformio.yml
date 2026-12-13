@@ -6,6 +6,8 @@ on:
   push:
     paths: # 推送以下文件时，就会运行工作流
       - "examples/**"
+      - "firmware/rt300rf/**"
+      - "script/factory_build_info.py"
       - ".github/workflows/platformio.yml"
       - "platformio.ini"
 
@@ -15,6 +17,7 @@ jobs:
     strategy:
       matrix:
         example: 
+            - firmware/rt300rf
             - examples/ble_uart_pairing
             # - examples/bq25896_test
             # - examples/bq25896_shutdown
