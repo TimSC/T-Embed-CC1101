@@ -8,6 +8,7 @@ namespace {
 enum class View : uint8_t { Current, Settings, Address, DutyCycle, Wifi, Mqtt, Screen };
 enum class SendResult : uint8_t { NotAttempted, Sent, Failed };
 enum class PendingTx : uint8_t { None, On, Off };
+enum SettingsRow : uint8_t { kWifiRow, kMqttRow, kRadioRow, kAddressRow, kDutyRow, kScreenRow, kHardwareRow, kBackRow };
 
 constexpr uint16_t kDefaultTarget = 200;
 constexpr uint16_t kMinTarget = 50;
@@ -377,7 +378,7 @@ void update()
             page_wifi::deinit();
             encSnapshot = g.encRaw;
             view = View::Settings;
-            cursor = 3;
+            cursor = kWifiRow;
             dirty = true;
         }
         return;
@@ -418,13 +419,13 @@ void update()
     if (view == View::Mqtt) {
         if (mqtt_settings_ui::update(delta, press, back, dirty)) {
             view = View::Settings;
-            cursor = 4;
+            cursor = kMqttRow;
             dirty = true;
         }
         return;
     }
 
-    const uint8_t backRow = view == View::Settings ? 7 : view == View::Screen ? 2 :
+    const uint8_t backRow = view == View::Settings ? kBackRow : view == View::Screen ? 2 :
         view == View::DutyCycle ? kDutyCycleCount : kJumperCount;
     if (delta != 0) {
         const int32_t count = backRow + 1;
@@ -436,7 +437,7 @@ void update()
         if (view == View::Settings) {
             view = View::Current;
         } else {
-            cursor = view == View::Screen ? 5 : view == View::DutyCycle ? 1 : 0;
+            cursor = view == View::Screen ? kScreenRow : view == View::DutyCycle ? kDutyRow : kAddressRow;
             view = View::Settings;
         }
         dirty = true;
@@ -450,28 +451,28 @@ void update()
             page_cc1101::setMaxDutyCycle(dutyCycle);
             saveSettings();
             view = View::Settings;
-            cursor = 1;
-        } else if (cursor == 0) {
+            cursor = kDutyRow;
+        } else if (cursor == kAddressRow) {
             if (stopRadio()) {
                 view = View::Address;
                 cursor = 0;
             }
-        } else if (cursor == 1) {
+        } else if (cursor == kDutyRow) {
             if (stopRadio()) {
                 view = View::DutyCycle;
                 cursor = dutyCycle;
             }
-        } else if (cursor == 3) {
+        } else if (cursor == kWifiRow) {
             view = View::Wifi;
             page_wifi::init();
-        } else if (cursor == 4) {
+        } else if (cursor == kMqttRow) {
             view = View::Mqtt;
             cursor = 0;
             mqtt_settings_ui::init();
-        } else if (cursor == 5) {
+        } else if (cursor == kScreenRow) {
             view = View::Screen;
             cursor = 0;
-        } else if (cursor == 6) {
+        } else if (cursor == kHardwareRow) {
             enterHardwareTestMenu();
         } else if (radioInUse()) {
             (void)stopRadio();
@@ -510,46 +511,77 @@ void render()
         const int16_t roomX = width / 6;
         const int16_t humidityX = width - roomX;
         gSubPageGfx.setTextColor(kUiMuted, kUiBg);
-        gSubPageGfx.drawCentreString("Room (C)", roomX, 35, 2);
-        gSubPageGfx.drawCentreString("Target (C)", center, 35, 2);
-        gSubPageGfx.drawCentreString("Humidity (% RH)", humidityX, 35, 2);
+        gSubPageGfx.drawCentreString("Room (C)", roomX, 30, 2);
+        gSubPageGfx.drawCentreString("Target (C)", center, 30, 2);
+        gSubPageGfx.drawCentreString("Humidity (% RH)", humidityX, 30, 2);
+
+        const auto drawReading = [](const char* reading, const int16_t centerX, const uint16_t color) {
+            // Five-character readings such as 100.0 exceed one column in font 6.
+            const uint8_t font = strlen(reading) <= 4 ? 6 : 4;
+            static TFT_eSprite glyphs(nullptr);
+            constexpr int16_t baseline = 97;
+            glyphs.setColorDepth(1);
+            if (!glyphs.created() && !glyphs.createSprite(128, 48)) {
+                gSubPageGfx.setTextColor(color, kUiBg);
+                gSubPageGfx.drawCentreString(reading, centerX, 71, 4);
+                return;
+            }
+            glyphs.fillSprite(0);
+            glyphs.setTextColor(1, 0);
+            const int16_t sourceWidth = glyphs.drawString(reading, 0, 0, font);
+            const int16_t sourceHeight = glyphs.fontHeight(font);
+            const int16_t width = (sourceWidth * 9 + 5) / 10;
+            const int16_t height = (sourceHeight * 9 + 5) / 10;
+            const int16_t left = centerX - width / 2;
+            for (int16_t y = 0; y < height; ++y) {
+                const int16_t sourceY = y * sourceHeight / height;
+                int16_t start = -1;
+                for (int16_t x = 0; x <= width; ++x) {
+                    if (x < width && glyphs.readPixelValue(x * sourceWidth / width, sourceY) == 1) {
+                        if (start < 0) {
+                            start = x;
+                        }
+                    } else if (start >= 0) {
+                        gSubPageGfx.drawFastHLine(left + start, baseline - height + y, x - start, color);
+                        start = -1;
+                    }
+                }
+            }
+        };
 
         char value[16];
-        gSubPageGfx.setTextColor(currentColor, kUiBg);
         snprintf(value, sizeof(value), "%.1f", roomC);
-        gSubPageGfx.drawCentreString(showSensorError ? "--.-" : value, roomX, 57, 4);
-        gSubPageGfx.setTextColor(TFT_GREEN, kUiBg);
+        drawReading(showSensorError ? "--.-" : value, roomX, currentColor);
         snprintf(value, sizeof(value), "%.1f", target / 10.0f);
-        gSubPageGfx.drawCentreString(value, center, 57, 4);
+        drawReading(value, center, TFT_GREEN);
         if (targetFocused) {
-            gSubPageGfx.drawFastHLine(center - 27, 86, 54, TFT_GREEN);
+            gSubPageGfx.drawFastHLine(center - 27, 99, 54, TFT_GREEN);
         }
-        gSubPageGfx.setTextColor(currentColor, kUiBg);
         snprintf(value, sizeof(value), "%.1f", roomHumidityRh);
-        gSubPageGfx.drawCentreString(showSensorError ? "--.-" : value, humidityX, 57, 4);
+        drawReading(showSensorError ? "--.-" : value, humidityX, currentColor);
 
         gSubPageGfx.setTextColor(TFT_WHITE, kUiBg);
         const char* demand = radioEnabled ? (heatRequested ? "Heat request: ON" : "Heat request: OFF") :
             (heatRequested ? "Simulated heat demand: ON" : "Simulated heat demand: OFF");
-        gSubPageGfx.drawCentreString(demand, center, 106, 1);
+        gSubPageGfx.drawCentreString(demand, center, 115, 1);
         if (showSensorError) {
             gSubPageGfx.setTextColor(TFT_ORANGE, kUiBg);
-            gSubPageGfx.drawCentreString(sampleError, center, 95, 1);
+            gSubPageGfx.drawCentreString(sampleError, center, 104, 1);
         }
         if (radioMessage != nullptr) {
             gSubPageGfx.setTextColor(TFT_WHITE, kUiBg);
-            gSubPageGfx.drawCentreString(radioMessage, center, 119, 1);
+            gSubPageGfx.drawCentreString(radioMessage, center, 127, 1);
         }
         if (!radioDetected) {
             gSubPageGfx.setTextColor(TFT_ORANGE, kUiBg);
-            gSubPageGfx.drawCentreString("CC1101 not detected", center, 134, 1);
+            gSubPageGfx.drawCentreString("CC1101 not detected", center, 139, 1);
         } else if (txNotice.text != nullptr) {
             if (!txNotice.shown) {
                 txNotice.shownAtMs = millis();
                 txNotice.shown = true;
             }
             gSubPageGfx.setTextColor(txNotice.color, kUiBg);
-            gSubPageGfx.drawCentreString(txNotice.text, center, 134, 1);
+            gSubPageGfx.drawCentreString(txNotice.text, center, 139, 1);
         }
         drawPageFooter(targetFocused ? "TURN=target  PRESS=settings  USER=cancel" : "TURN=target  PRESS=settings",
                        false, false);
@@ -557,21 +589,19 @@ void render()
         drawPageHeader("Thermostat Settings");
         char label[40];
         snprintf(label, sizeof(label), "Max duty cycle  %s", kDutyCycleLabels[dutyCycle]);
-        drawRow("Channel (RF address)", 0, 26, 15);
-        drawRow(label, 1, 42, 15);
         const char* radioLabel = radioEnabled
             ? (lastSend == SendResult::NotAttempted && sampleError != nullptr ? "Radio TX  Waiting for sensor" : "Radio TX  Enabled")
             : (mayHaveRequestedHeat ? "Radio TX  Stopping" : "Radio TX  Disabled");
-        drawRow(radioLabel, 2, 58, 15);
-        drawRow("WiFi settings", 3, 74, 15);
-        drawRow("MQTT settings", 4, 90, 15);
-        drawRow("Screen", 5, 106, 15);
-        drawRow("Hardware test", 6, 122, 15);
+        const char* labels[] = {"WiFi settings", "MQTT settings", radioLabel,
+                                "Channel (RF address)", label, "Screen", "Hardware test"};
+        for (uint8_t row = 0; row < kBackRow; ++row) {
+            drawRow(labels[row], row, 26 + row * 16, 15);
+        }
         if (radioMessage != nullptr) {
             gSubPageGfx.setTextColor(TFT_ORANGE, kUiBg);
             gSubPageGfx.drawString(radioMessage, 10, 142, 1);
         }
-        drawPageFooter("TURN=select  PRESS=action  USER=back", cursor == 7);
+        drawPageFooter("TURN=select  PRESS=action  USER=back", cursor == kBackRow);
     } else if (view == View::Screen) {
         drawPageHeader("Screen");
         const String delayLabel = String("Dim after: ") + autoDimTimeoutLabel();
