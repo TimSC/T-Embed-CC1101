@@ -5,7 +5,7 @@
 
 namespace mqtt_settings_ui {
 namespace {
-enum Row : uint8_t { Publishing, Broker, Prefix, Username, Password, Back };
+enum Row : uint8_t { Publishing, Broker, Ssl, Prefix, Username, Password, Back };
 RotaryTextEditor editor;
 const char* error = nullptr;
 Row row = Publishing;
@@ -90,7 +90,7 @@ void drawSetting(const Row item, const int16_t y, const char* label, const char*
 {
     const bool selected = item == row;
     const uint16_t bg = selected ? TFT_CYAN : kUiCard;
-    gSubPageGfx.fillRoundRect(8, y, gSubPageGfx.width() - 16, 17, 4, bg);
+    gSubPageGfx.fillRoundRect(8, y, gSubPageGfx.width() - 16, 16, 4, bg);
     gSubPageGfx.setTextColor(selected ? TFT_BLACK : TFT_WHITE, bg);
     gSubPageGfx.drawString(label, 14, y + 5, 1);
     const String text(value);
@@ -133,6 +133,10 @@ bool update(const int32_t delta, const bool press, const bool back, bool& dirty)
             if (!thermostat_mqtt::toggle()) {
                 error = "Could not save MQTT settings";
             }
+        } else if (row == Ssl) {
+            if (!thermostat_mqtt::toggleTls()) {
+                error = "Could not save SSL setting";
+            }
         } else {
             thermostat_mqtt::resetInput();
             startEdit();
@@ -148,7 +152,8 @@ bool update(const int32_t delta, const bool press, const bool back, bool& dirty)
 void draw()
 {
     if (editor.active()) {
-        const char* hint = row == Broker ? "Host or IP[:port] (default port 1883)" :
+        const char* hint = row == Broker ?
+            (thermostat_mqtt::tlsEnabled ? "Host[:port] (SSL default 8883)" : "Host or IP[:port] (default port 1883)") :
             row == Prefix ? "Leave empty for the device prefix" : "Leave empty when no login is required";
         editor.draw(fieldLabel(), hint, row == Password);
         return;
@@ -156,10 +161,11 @@ void draw()
     const auto& settings = thermostat_mqtt::settings;
     drawPageHeader("MQTT Settings");
     drawSetting(Publishing, 27, "Publishing", settings.enabled ? "Enabled" : "Disabled");
-    drawSetting(Broker, 47, "Broker", settings.uri[0] ? brokerAddress() : "Not configured");
-    drawSetting(Prefix, 67, "Topic prefix", thermostat_mqtt::topicPrefix());
-    drawSetting(Username, 87, "Username", settings.username[0] ? settings.username : "None");
-    drawSetting(Password, 107, "Password", settings.password[0] ? "Set" : "None");
+    drawSetting(Broker, 44, "Broker", settings.uri[0] ? brokerAddress() : "Not configured");
+    drawSetting(Ssl, 61, "SSL", thermostat_mqtt::tlsEnabled ? "Enabled" : "Disabled");
+    drawSetting(Prefix, 78, "Topic prefix", thermostat_mqtt::topicPrefix());
+    drawSetting(Username, 95, "Username", settings.username[0] ? settings.username : "None");
+    drawSetting(Password, 112, "Password", settings.password[0] ? "Set" : "None");
     gSubPageGfx.setTextColor(error ? TFT_ORANGE : TFT_CYAN, kUiBg);
     gSubPageGfx.drawString(error ? error : thermostat_mqtt::status(), 10, 131, 2);
     drawPageFooter("TURN=select  BOOT=edit  USER=back", row == Back);

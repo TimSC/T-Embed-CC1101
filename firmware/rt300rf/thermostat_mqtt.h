@@ -4,12 +4,17 @@
 #include <cmath>
 #include <cstdlib>
 #include <mqtt_client.h>
+#include <mbedtls/x509_crt.h>
+#include "time_sync.h"
 
 namespace thermostat_mqtt {
 enum class HeatSignal : uint8_t { Unknown, Off, On };
 
 namespace {
 constexpr char kPrefsKey[] = "thermoMqtt";
+constexpr char kTlsKey[] = "mqttTls";
+constexpr char kCaKey[] = "mqttCa";
+constexpr size_t kMaxCaLength = 3500;
 constexpr uint32_t kPublishMs = 30000;
 constexpr uint32_t kStartRetryMs = 5000;
 constexpr uint32_t kRetireMs = 1500;
@@ -47,6 +52,11 @@ int retireId = -1;
 bool startFailed = false;
 bool restart = false;
 bool retiring = false;
+bool tlsEnabled = false;
+String brokerCa;
+String activeBrokerCa;
+String caInput;
+char secureUri[sizeof(Settings::uri) + 1]{};
 char defaultPrefix[32]{};
 char temperatureTopic[80]{};
 char humidityTopic[80]{};
@@ -55,7 +65,7 @@ char heatTopic[80]{};
 char targetTopic[80]{};
 char targetCommandTopic[80]{};
 
-enum class Input : uint8_t { Command, Uri, Prefix, Username, Password };
+enum class Input : uint8_t { Command, Uri, Prefix, Username, Password, Ca };
 Input input = Input::Command;
 char line[sizeof(Settings::uri)]{};
 size_t lineLength = 0;
@@ -115,7 +125,11 @@ void onEvent(void*, esp_event_base_t, int32_t eventId, void* data)
             break;
         case MQTT_EVENT_ERROR: {
             const auto* error = static_cast<esp_mqtt_event_handle_t>(data)->error_handle;
-            if (error) {
+            if (error && error->error_type == MQTT_ERROR_TYPE_TCP_TRANSPORT) {
+                Serial.printf("[MQTT] Transport error 0x%x, TLS error %d, certificate flags 0x%x.\n",
+                              static_cast<unsigned>(error->esp_tls_last_esp_err), error->esp_tls_stack_err,
+                              static_cast<unsigned>(error->esp_tls_cert_verify_flags));
+            } else if (error) {
                 Serial.printf("[MQTT] Error type %d, broker return code %d.\n",
                               static_cast<int>(error->error_type), static_cast<int>(error->connect_return_code));
             }
@@ -149,6 +163,16 @@ bool startClient()
 
     esp_mqtt_client_config_t config{};
     config.uri = settings.uri;
+    if (tlsEnabled) {
+        if (!activeBrokerCa.reserve(brokerCa.length())) {
+            Serial.println(F("[MQTT] Could not allocate broker CA certificate."));
+            return false;
+        }
+        activeBrokerCa = brokerCa;
+        snprintf(secureUri, sizeof(secureUri), "mqtts://%s", settings.uri + sizeof("mqtt://") - 1);
+        config.uri = secureUri;
+        config.cert_pem = activeBrokerCa.c_str();
+    }
     config.username = settings.username[0] ? settings.username : nullptr;
     config.password = settings.password[0] ? settings.password : nullptr;
     config.lwt_topic = availabilityTopic;
@@ -156,7 +180,7 @@ bool startClient()
     config.lwt_qos = 1;
     config.lwt_retain = 1;
     config.keepalive = 30;
-    config.network_timeout_ms = 1500;
+    config.network_timeout_ms = tlsEnabled ? 4000 : 1500;
     config.reconnect_timeout_ms = 5000;
 
     client = esp_mqtt_client_init(&config);
@@ -185,6 +209,7 @@ void retireClient(const uint32_t now)
     }
     esp_mqtt_client_destroy(client);
     client = nullptr;
+    activeBrokerCa = String();
     connected = false;
     pendingTarget = -1.0f;
     retiring = false;
@@ -219,12 +244,63 @@ bool validPrefix(const char* prefix)
            strspn(prefix, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/_-") == length;
 }
 
+const char* tlsWaitReason()
+{
+    if (!tlsEnabled) {
+        return nullptr;
+    }
+    if (!brokerCa.length()) {
+        return "SSL needs a CA certificate (USB)";
+    }
+    return time_sync::unixTime() ? nullptr : "SSL waiting for clock sync";
+}
+
+void handleCaLine(const char* text)
+{
+    if (!text[0]) {
+        return;
+    }
+    if (!caInput.length() && strcmp(text, "-----BEGIN CERTIFICATE-----") != 0) {
+        Serial.println(F("[MQTT] Paste the CA certificate in PEM format."));
+        return;
+    }
+    if (caInput.length() + strlen(text) + 1 > kMaxCaLength || !caInput.concat(text) || !caInput.concat('\n')) {
+        Serial.println(F("[MQTT] Certificate too large or out of memory. Use mqtt ca to try again."));
+    } else if (strcmp(text, "-----END CERTIFICATE-----") != 0) {
+        return;
+    } else {
+        mbedtls_x509_crt certificate;
+        mbedtls_x509_crt_init(&certificate);
+        const int parsed = mbedtls_x509_crt_parse(&certificate,
+            reinterpret_cast<const unsigned char*>(caInput.c_str()), caInput.length() + 1);
+        const bool isCa = parsed == 0 && certificate.ca_istrue;
+        mbedtls_x509_crt_free(&certificate);
+        if (!isCa) {
+            Serial.println(F("[MQTT] Invalid CA certificate."));
+        } else if (!gPrefsReady || gPrefs.putString(kCaKey, caInput) != caInput.length()) {
+            Serial.println(F("[MQTT] Could not save CA certificate."));
+        } else {
+            brokerCa = std::move(caInput);
+            restart = client != nullptr;
+            startFailed = false;
+            Serial.println(F("[MQTT] Saved broker CA certificate."));
+        }
+    }
+    caInput = String();
+    input = Input::Command;
+}
+
 void handleLine(const char* text)
 {
     if (strcmp(text, "mqtt cancel") == 0) {
         input = Input::Command;
         draft = {};
+        caInput = String();
         Serial.println(F("[MQTT] Setup cancelled."));
+        return;
+    }
+    if (input == Input::Ca) {
+        handleCaLine(text);
         return;
     }
     if (input == Input::Command) {
@@ -232,8 +308,12 @@ void handleLine(const char* text)
             draft = {};
             input = Input::Uri;
             Serial.println(F("[MQTT] Enter broker URI (mqtt://host:1883), or mqtt cancel."));
+        } else if (strcmp(text, "mqtt ca") == 0) {
+            caInput = String();
+            input = Input::Ca;
+            Serial.println(F("[MQTT] Paste the broker CA PEM, including BEGIN/END CERTIFICATE lines."));
         } else if (text[0]) {
-            Serial.println(F("[MQTT] Use mqtt setup to configure the broker."));
+            Serial.println(F("[MQTT] Use mqtt setup for broker settings or mqtt ca for the SSL certificate."));
         }
     } else if (input == Input::Uri) {
         if (!validUri(text)) {
@@ -281,6 +361,10 @@ void begin()
 {
     snprintf(defaultPrefix, sizeof(defaultPrefix), "thermostat/%012llx",
              static_cast<unsigned long long>(ESP.getEfuseMac()));
+    if (gPrefsReady) {
+        tlsEnabled = gPrefs.getBool(kTlsKey, false);
+        brokerCa = gPrefs.getString(kCaKey, "");
+    }
     if (gPrefsReady && gPrefs.getBytesLength(kPrefsKey) == sizeof(settings)) {
         gPrefs.getBytes(kPrefsKey, &settings, sizeof(settings));
         settings.uri[sizeof(settings.uri) - 1] = '\0';
@@ -306,7 +390,7 @@ void tick(const float temperature, const float humidity, const bool valid, const
         retireClient(now);
         return;
     }
-    if (!settings.enabled || !settings.uri[0] || WiFi.status() != WL_CONNECTED) {
+    if (!settings.enabled || !settings.uri[0] || WiFi.status() != WL_CONNECTED || tlsWaitReason()) {
         return;
     }
     if (!client) {
@@ -369,8 +453,11 @@ const char* status()
     if (WiFi.status() != WL_CONNECTED) {
         return "Waiting for WiFi";
     }
+    if (const char* reason = tlsWaitReason()) {
+        return reason;
+    }
     if (connected && !restart) {
-        return "Connected";
+        return tlsEnabled ? "Connected (SSL)" : "Connected";
     }
     return startFailed ? "Retry pending" : "Connecting to broker";
 }
@@ -382,10 +469,22 @@ bool toggle()
     return save(updated);
 }
 
+bool toggleTls()
+{
+    if (!gPrefsReady || gPrefs.putBool(kTlsKey, !tlsEnabled) == 0) {
+        return false;
+    }
+    tlsEnabled = !tlsEnabled;
+    restart = client != nullptr;
+    startFailed = false;
+    return true;
+}
+
 void resetInput()
 {
     input = Input::Command;
     draft = {};
+    caInput = String();
     memset(line, 0, sizeof(line));
     lineLength = 0;
     overflow = false;
