@@ -8,12 +8,12 @@
 
 namespace page_thermostat {
 namespace {
-enum class View : uint8_t { Current, Settings, Address, DutyCycle, Wifi, Mqtt, Screen, Time, Log };
+enum class View : uint8_t { Current, Settings, Address, DutyCycle, Wifi, Mqtt, Screen, Time, Timed, TimedWindow, Log };
 enum class SendResult : uint8_t { NotAttempted, Sent, Failed };
 enum class PendingTx : uint8_t { None, On, Off };
 enum SettingsRow : uint8_t {
     kWifiRow, kMqttRow, kRadioRow, kAddressRow, kDutyRow, kScreenRow, kTimeRow, kHardwareRow,
-    kTemperatureLogRow, kHumidityLogRow, kBackRow,
+    kTimedRow, kTemperatureLogRow, kHumidityLogRow, kBackRow,
 };
 
 constexpr uint16_t kDefaultTarget = 200;
@@ -46,6 +46,7 @@ struct TxNotice {
 View view = View::Current;
 uint16_t target = kDefaultTarget;
 uint16_t activeTarget = kDefaultTarget;
+uint16_t generalTarget = kDefaultTarget;
 uint16_t savedTarget = kDefaultTarget;
 uint8_t openJumpers = kDefaultOpenJumpers;
 uint8_t savedOpenJumpers = kDefaultOpenJumpers;
@@ -87,6 +88,29 @@ constexpr uint8_t kPrimaryNtpRow = 2;
 constexpr uint8_t kFallbackNtpRow = 3;
 constexpr uint8_t kSyncNowRow = 4;
 constexpr uint8_t kTimeBackRow = 5;
+
+enum TimedField : uint8_t {
+    kTimedEnabled, kStartHour, kStartMinute, kEndHour, kEndMinute, kTimedTarget, kTimedFieldCount,
+};
+
+constexpr const char* kTimedKeys[] = {"thermoTimed1", "thermoTimed2", "thermoTimed3", "thermoTimed4"};
+constexpr uint8_t kTimedWindowCount = sizeof(kTimedKeys) / sizeof(kTimedKeys[0]);
+constexpr uint16_t kTimedMin[] = {0, 0, 0, 0, 0, kMinTarget};
+constexpr uint16_t kTimedMax[] = {1, 23, 59, 23, 59, kMaxTarget};
+constexpr const char* kTimedLabels[] = {"Enabled", "Start hour", "Start minute", "End hour", "End minute", "Target"};
+struct TimedWindow {
+    uint16_t fields[kTimedFieldCount] = {0, 0, 0, 0, 0, kDefaultTarget};
+};
+
+TimedWindow timedWindows[kTimedWindowCount];
+TimedWindow timedDraft;
+uint8_t timedWindowIndex = 0;
+bool editingTimedField = false;
+uint16_t timedFieldBeforeEdit = 0;
+bool timedSaveFailed = false;
+bool timedTargetEdited = false;
+constexpr uint8_t kNoTimedWindow = kTimedWindowCount;
+uint8_t activeTimedWindow = kNoTimedWindow;
 
 const char* saveNtpServer(const char* value)
 {
@@ -256,8 +280,8 @@ void saveSettings()
     if (!gPrefsReady) {
         return;
     }
-    if (target != savedTarget && gPrefs.putUShort("thermoTarget", target) != 0) {
-        savedTarget = target;
+    if (generalTarget != savedTarget && gPrefs.putUShort("thermoTarget", generalTarget) != 0) {
+        savedTarget = generalTarget;
     }
     if (openJumpers != savedOpenJumpers && gPrefs.putUChar("thermoAddr", openJumpers) != 0) {
         savedOpenJumpers = openJumpers;
@@ -270,14 +294,86 @@ void saveSettings()
     }
 }
 
-void applyTarget()
+uint8_t matchingTimedWindow()
 {
-    const bool changed = target != activeTarget;
-    activeTarget = target;
-    saveSettings();
+    const time_t now = time_sync::unixTime();
+    static time_t lastTime = 0;
+    static int minute = -1;
+    if (now != lastTime) {
+        lastTime = now;
+        struct tm local{};
+        minute = now != 0 && localtime_r(&now, &local) ? local.tm_hour * 60 + local.tm_min : -1;
+    }
+    if (minute < 0) {
+        return kNoTimedWindow;
+    }
+    for (uint8_t i = 0; i < kTimedWindowCount; ++i) {
+        const auto& fields = timedWindows[i].fields;
+        const int start = fields[kStartHour] * 60 + fields[kStartMinute];
+        const int end = fields[kEndHour] * 60 + fields[kEndMinute];
+        const bool inWindow = start <= end ? minute >= start && minute < end
+                                          : minute >= start || minute < end;
+        if (fields[kTimedEnabled] && inWindow) {
+            return i;
+        }
+    }
+    return kNoTimedWindow;
+}
+
+bool saveTimedWindow(const uint8_t index, const TimedWindow& window)
+{
+    return gPrefsReady && gPrefs.putBytes(kTimedKeys[index], &window, sizeof(window)) == sizeof(window);
+}
+
+void storeTarget(const uint16_t value)
+{
+    if (activeTimedWindow == kNoTimedWindow) {
+        generalTarget = value;
+        saveSettings();
+        return;
+    }
+    auto& window = timedWindows[activeTimedWindow];
+    if (window.fields[kTimedTarget] == value) {
+        return;
+    }
+    window.fields[kTimedTarget] = value;
+    if (!saveTimedWindow(activeTimedWindow, window)) {
+        Serial.println(F("[Thermostat] Could not save timed target."));
+    }
+    if (view == View::TimedWindow && timedWindowIndex == activeTimedWindow && !timedTargetEdited) {
+        if (editingTimedField && cursor == kTimedTarget) {
+            timedFieldBeforeEdit = value;
+        } else {
+            timedDraft.fields[kTimedTarget] = value;
+        }
+        dirty = true;
+    }
+}
+
+void refreshTarget()
+{
+    const uint8_t window = matchingTimedWindow();
+    if (window != activeTimedWindow) {
+        if (targetFocused && target != activeTarget) {
+            storeTarget(target);
+        }
+        activeTimedWindow = window;
+        targetFocused = false;
+        dirty = true;
+    }
+    const uint16_t effectiveTarget = window == kNoTimedWindow ? generalTarget
+                                                             : timedWindows[window].fields[kTimedTarget];
+    if (!targetFocused) {
+        target = effectiveTarget;
+    }
+    if (effectiveTarget == activeTarget) {
+        return;
+    }
+    activeTarget = effectiveTarget;
     updateDemand();
-    refreshRequested |= changed;
-    if (changed && !radioEnabled && !mayHaveRequestedHeat) {
+    refreshRequested = true;
+    dirty = true;
+    if (!radioEnabled && !mayHaveRequestedHeat) {
         showRadioDisabledNotice();
     }
 }
@@ -300,6 +396,103 @@ void drawRow(const char* label, const uint8_t index, const int16_t y, const int1
     gSubPageGfx.fillRoundRect(8, y, gSubPageGfx.width() - 16, height, 5, bg);
     gSubPageGfx.setTextColor(selected ? TFT_BLACK : TFT_WHITE, bg);
     gSubPageGfx.drawString(label, 18, y + (height - 8) / 2, 1);
+}
+
+void updateTimedMenu(const int32_t delta, const bool press, const bool back)
+{
+    if (editingTimedField) {
+        const uint16_t step = cursor == kTimedTarget ? kTargetStep : 1;
+        if (delta != 0) {
+            auto& value = timedDraft.fields[cursor];
+            value = constrain(value + constrain(delta, -60, 60) * step,
+                              kTimedMin[cursor], kTimedMax[cursor]);
+            dirty = true;
+        }
+        if (press || back) {
+            if (back) {
+                // Cancel edits to this field only.
+                timedDraft.fields[cursor] = timedFieldBeforeEdit;
+            } else if (cursor == kTimedTarget && timedDraft.fields[cursor] != timedFieldBeforeEdit) {
+                timedTargetEdited = true;
+            }
+            editingTimedField = false;
+            dirty = true;
+        }
+        return;
+    }
+
+    const uint8_t backRow = view == View::Timed ? kTimedWindowCount : kTimedFieldCount + 1;
+    if (delta != 0) {
+        const int32_t count = backRow + 1;
+        cursor = (cursor + delta % count + count) % count;
+        dirty = true;
+    }
+    if (back || (press && cursor == backRow)) {
+        if (view == View::Timed) {
+            view = View::Settings;
+            cursor = kTimedRow;
+        } else {
+            view = View::Timed;
+            cursor = timedWindowIndex;
+        }
+        dirty = true;
+    } else if (press) {
+        if (view == View::Timed) {
+            timedWindowIndex = cursor;
+            timedDraft = timedWindows[cursor];
+            timedTargetEdited = false;
+            timedSaveFailed = false;
+            cursor = 0;
+            view = View::TimedWindow;
+        } else if (cursor == kTimedFieldCount) {
+            timedSaveFailed = !saveTimedWindow(timedWindowIndex, timedDraft);
+            if (!timedSaveFailed) {
+                timedWindows[timedWindowIndex] = timedDraft;
+                view = View::Timed;
+                cursor = timedWindowIndex;
+            }
+        } else {
+            timedFieldBeforeEdit = timedDraft.fields[cursor];
+            editingTimedField = true;
+        }
+        dirty = true;
+    }
+}
+
+void drawTimedMenu()
+{
+    char label[40];
+    if (view == View::Timed) {
+        drawPageHeader("Timed");
+        for (uint8_t i = 0; i < kTimedWindowCount; ++i) {
+            snprintf(label, sizeof(label), "Window %u   %s", static_cast<unsigned>(i + 1),
+                     timedWindows[i].fields[kTimedEnabled] ? "Enabled" : "Disabled");
+            drawRow(label, i, 30 + i * 25, 20);
+        }
+        drawPageFooter("TURN=select  PRESS=open  USER=back", cursor == kTimedWindowCount);
+        return;
+    }
+
+    snprintf(label, sizeof(label), "Timed Window %u", static_cast<unsigned>(timedWindowIndex + 1));
+    drawPageHeader(label);
+    for (uint8_t field = 0; field < kTimedFieldCount; ++field) {
+        const uint16_t value = timedDraft.fields[field];
+        if (field == kTimedEnabled) {
+            snprintf(label, sizeof(label), "Status: %s", value ? "Enabled" : "Disabled");
+        } else if (field == kTimedTarget) {
+            snprintf(label, sizeof(label), "%s: %.1f C", kTimedLabels[field], value / 10.0);
+        } else {
+            snprintf(label, sizeof(label), "%s: %02u", kTimedLabels[field], static_cast<unsigned>(value));
+        }
+        drawRow(label, field, 25 + field * 16, 14);
+    }
+    drawRow("Save", kTimedFieldCount, 25 + kTimedFieldCount * 16, 14);
+    if (timedSaveFailed) {
+        gSubPageGfx.setTextColor(TFT_ORANGE, kUiBg);
+        gSubPageGfx.drawString("Could not save timed window", 10, 138, 1);
+    }
+    drawPageFooter(editingTimedField ? "TURN=adjust  PRESS=done  USER=cancel" : "TURN=select  PRESS=edit  USER=back",
+                   cursor == kTimedFieldCount + 1);
 }
 
 void drawReading(const char* label, const float value, const bool valid,
@@ -403,9 +596,23 @@ void begin(const bool watchdogReady)
         if (storedHeatAddress < (1U << kJumperCount)) {
             savedHeatAddress = storedHeatAddress;
         }
+        generalTarget = target;
         savedTarget = target;
         savedOpenJumpers = openJumpers;
         savedRadioEnabled = radioEnabled;
+        for (uint8_t i = 0; i < kTimedWindowCount; ++i) {
+            const char* key = kTimedKeys[i];
+            if (!gPrefs.isKey(key)) {
+                continue;
+            }
+            TimedWindow storedWindow;
+            if (gPrefs.getBytes(key, &storedWindow, sizeof(storedWindow)) == sizeof(storedWindow)) {
+                for (uint8_t field = 0; field < kTimedFieldCount; ++field) {
+                    timedWindows[i].fields[field] = constrain(storedWindow.fields[field],
+                                                              kTimedMin[field], kTimedMax[field]);
+                }
+            }
+        }
     }
     // Start with OFF for an enabled installation, including first boot after upgrading.
     mayHaveRequestedHeat = radioEnabled || savedHeatAddress != kNoHeatAddress;
@@ -435,6 +642,7 @@ void init()
 void tick()
 {
     time_sync::tick();
+    refreshTarget();
     if (view == View::Time && millis() - lastTimeRedrawMs >= 1000) {
         lastTimeRedrawMs = millis();
         dirty = true;
@@ -454,7 +662,8 @@ void tick()
         if (remoteTarget >= kMinTarget / 10.0f && remoteTarget <= kMaxTarget / 10.0f) {
             noteUserActivity();
             target = static_cast<uint16_t>(lroundf(remoteTarget * 10.0f / kTargetStep) * kTargetStep);
-            applyTarget();
+            storeTarget(target);
+            refreshTarget();
             if (g.activePage == PageId::Thermostat && view == View::Current) {
                 targetFocused = true;
                 lastTargetInputMs = millis();
@@ -500,6 +709,11 @@ void update()
     const bool press = takeEncoderButton();
     const bool back = takeUserButton();
 
+    if (view == View::Timed || view == View::TimedWindow) {
+        updateTimedMenu(delta, press, back);
+        return;
+    }
+
     if (view == View::Log) {
         if (back) {
             view = View::Settings;
@@ -540,9 +754,10 @@ void update()
             dirty = true;
         } else if (targetFocused && millis() - lastTargetInputMs >= kTargetDisplayMs) {
             if (target != activeTarget) {
-                applyTarget();
+                storeTarget(target);
             }
             targetFocused = false;
+            refreshTarget();
             dirty = true;
         }
         return;
@@ -644,6 +859,11 @@ void update()
                     cursor = 0;
                     timeMenuError = nullptr;
                     break;
+                case kTimedRow:
+                    view = View::Timed;
+                    cursor = 0;
+                    editingTimedField = false;
+                    break;
                 case kHardwareRow:
                     enterHardwareTestMenu();
                     break;
@@ -687,15 +907,17 @@ void render()
             : (mayHaveRequestedHeat ? "Radio TX  Stopping" : "Radio TX  Disabled");
         const char* const labels[kBackRow] = {"WiFi settings", "MQTT settings", radioLabel,
                                 "Channel (RF address)", label, "Screen", "Time", "Hardware test",
-                                "Temperature log", "Humidity log"};
+                                "Timed", "Temperature log", "Humidity log"};
         for (uint8_t row = 0; row < kBackRow; ++row) {
-            drawRow(labels[row], row, 25 + row * 12, 11);
+            drawRow(labels[row], row, 23 + row * 11, 10);
         }
         if (radioMessage != nullptr) {
             gSubPageGfx.setTextColor(TFT_ORANGE, kUiBg);
             gSubPageGfx.drawString(radioMessage, 10, 142, 1);
         }
         drawPageFooter("TURN=select  PRESS=action  USER=back", cursor == kBackRow);
+    } else if (view == View::Timed || view == View::TimedWindow) {
+        drawTimedMenu();
     } else if (view == View::Log) {
         log_graph::draw();
     } else if (view == View::Screen) {
