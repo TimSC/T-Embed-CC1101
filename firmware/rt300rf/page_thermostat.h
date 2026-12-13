@@ -23,16 +23,30 @@ constexpr char kUnitKey[] = "thermoUnits";
 uint8_t temperatureUnit = kCelsius;
 uint8_t savedTemperatureUnit = kCelsius;
 
+constexpr float kUnitScale[kUnitCount] = {1.0f, 1.8f, 1.0f};
+constexpr float kUnitOffset[kUnitCount] = {0.0f, 32.0f, 273.15f};
+
 float displayTemperature(const float celsius)
 {
-    switch (temperatureUnit) {
-        case kFahrenheit:
-            return celsius * 1.8f + 32.0f;
-        case kKelvin:
-            return celsius + 273.15f;
-        default:
-            return celsius;
-    }
+    return celsius * kUnitScale[temperatureUnit] + kUnitOffset[temperatureUnit];
+}
+
+int32_t targetFromDisplay(const float value)
+{
+    return lroundf((value - kUnitOffset[temperatureUnit]) * 10.0f / kUnitScale[temperatureUnit]);
+}
+
+int32_t nearestHalfUnit(const float value)
+{
+    return lroundf(value * 2.0f);
+}
+
+float displayDialTarget(const uint16_t celsiusTenths)
+{
+    const float value = displayTemperature(celsiusTenths / 10.0f);
+    const float halfUnit = nearestHalfUnit(value) / 2.0f;
+    // Show the half-unit setpoint if it rounds back to the stored Celsius value.
+    return targetFromDisplay(halfUnit) == celsiusTenths ? halfUnit : value;
 }
 
 constexpr uint16_t kDefaultTarget = 200;
@@ -624,7 +638,7 @@ void drawReadings(const int16_t width)
     snprintf(label, sizeof(label), "Room (%s)", unit);
     drawReading(label, displayTemperature(roomC), !showSensorError, roomX, currentColor);
     snprintf(label, sizeof(label), "Target (%s)", unit);
-    drawReading(label, displayTemperature(target / 10.0f), true, center, TFT_GREEN);
+    drawReading(label, displayDialTarget(target), true, center, TFT_GREEN);
     drawReading("Humidity (% RH)", roomHumidityRh, !showSensorError, humidityX, currentColor);
     if (targetFocused) {
         gSubPageGfx.drawFastHLine(center - 27, 99, 54, TFT_GREEN);
@@ -832,7 +846,8 @@ void update()
             }
         } else if (delta != 0) {
             const int32_t bounded = constrain(delta, -60, 60);
-            target = constrain(target + bounded * kTargetStep, kMinTarget, kMaxTarget);
+            const int32_t halfUnits = nearestHalfUnit(displayTemperature(target / 10.0f)) + bounded;
+            target = constrain(targetFromDisplay(halfUnits / 2.0f), kMinTarget, kMaxTarget);
             targetFocused = true;
             lastTargetInputMs = millis();
             dirty = true;
