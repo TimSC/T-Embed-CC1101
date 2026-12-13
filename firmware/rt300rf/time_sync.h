@@ -10,6 +10,7 @@ constexpr size_t kServerCapacity = 96;
 namespace {
 constexpr char kEnabledKey[] = "ntpEnabled";
 constexpr char kZoneKey[] = "clockZone";
+constexpr uint32_t kWifiSettleMs = 10000;
 constexpr const char* kServerKeys[] = {"ntpPrimary", "ntpFallback"};
 char servers[2][kServerCapacity] = {"pool.ntp.org", "time.cloudflare.com"};
 char activeServers[2][kServerCapacity]{};
@@ -36,6 +37,8 @@ bool enabled = true;
 uint8_t zone = 0;
 bool running = false;
 bool resyncRequested = false;
+bool wifiWasConnected = false;
+uint32_t wifiConnectedMs = 0;
 std::atomic<bool> synchronized{false};
 std::atomic<bool> awaitingSync{false};
 
@@ -95,11 +98,20 @@ void begin()
 
 void tick()
 {
-    if (!enabled || WiFi.status() != WL_CONNECTED) {
+    const bool wifiConnected = WiFi.status() == WL_CONNECTED;
+    const uint32_t now = millis();
+    if (wifiConnected && !wifiWasConnected) {
+        wifiConnectedMs = now;
+    }
+    wifiWasConnected = wifiConnected;
+    if (!enabled || !wifiConnected) {
         if (running) {
             esp_sntp_stop();
             running = false;
         }
+        return;
+    }
+    if (now - wifiConnectedMs < kWifiSettleMs) {
         return;
     }
     if (!running || resyncRequested) {
@@ -193,6 +205,9 @@ const char* status()
     }
     if (WiFi.status() != WL_CONNECTED) {
         return synchronized ? "WiFi offline; clock running" : "Waiting for WiFi";
+    }
+    if (!wifiWasConnected || millis() - wifiConnectedMs < kWifiSettleMs) {
+        return "Sync starts 10s after WiFi";
     }
     return awaitingSync || !synchronized ? "Waiting for time sync" : "Clock synchronized";
 }

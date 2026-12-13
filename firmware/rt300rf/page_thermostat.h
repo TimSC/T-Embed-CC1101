@@ -4,14 +4,16 @@
 #include "mqtt_settings_ui.h"
 #include "time_sync.h"
 #include "temperature_log.h"
+#include "log_graph.h"
 
 namespace page_thermostat {
 namespace {
-enum class View : uint8_t { Current, Settings, Address, DutyCycle, Wifi, Mqtt, Screen, Time };
+enum class View : uint8_t { Current, Settings, Address, DutyCycle, Wifi, Mqtt, Screen, Time, Log };
 enum class SendResult : uint8_t { NotAttempted, Sent, Failed };
 enum class PendingTx : uint8_t { None, On, Off };
 enum SettingsRow : uint8_t {
-    kWifiRow, kMqttRow, kRadioRow, kAddressRow, kDutyRow, kScreenRow, kTimeRow, kHardwareRow, kBackRow,
+    kWifiRow, kMqttRow, kRadioRow, kAddressRow, kDutyRow, kScreenRow, kTimeRow, kHardwareRow,
+    kTemperatureLogRow, kHumidityLogRow, kBackRow,
 };
 
 constexpr uint16_t kDefaultTarget = 200;
@@ -379,6 +381,9 @@ void tick()
     }
     serviceRadio();
     temperature_log::tick(roomC, roomHumidityRh, sampleError == nullptr);
+    if (view == View::Log) {
+        dirty |= log_graph::tick();
+    }
     thermostat_mqtt::tick(roomC, roomHumidityRh, sampleError == nullptr, lastSentHeat, activeTarget);
     const char* status = thermostat_mqtt::status();
     if (status != mqttStatus) {
@@ -409,6 +414,17 @@ void update()
     const int32_t delta = takeEncoderDelta(encSnapshot);
     const bool press = takeEncoderButton();
     const bool back = takeUserButton();
+
+    if (view == View::Log) {
+        if (back) {
+            view = View::Settings;
+            dirty = true;
+        } else if (delta != 0) {
+            log_graph::changeRange(delta);
+            dirty = true;
+        }
+        return;
+    }
 
     if (view == View::Time && ntpServerEditor.active()) {
         dirty |= ntpServerEditor.update(delta, press, back, saveNtpServer);
@@ -546,6 +562,11 @@ void update()
                 case kHardwareRow:
                     enterHardwareTestMenu();
                     break;
+                case kTemperatureLogRow:
+                case kHumidityLogRow:
+                    view = View::Log;
+                    log_graph::begin(cursor == kHumidityLogRow);
+                    break;
                 default:
                     break;
             }
@@ -660,15 +681,18 @@ void render()
             ? (lastSend == SendResult::NotAttempted && sampleError != nullptr ? "Radio TX  Waiting for sensor" : "Radio TX  Enabled")
             : (mayHaveRequestedHeat ? "Radio TX  Stopping" : "Radio TX  Disabled");
         const char* const labels[kBackRow] = {"WiFi settings", "MQTT settings", radioLabel,
-                                "Channel (RF address)", label, "Screen", "Time", "Hardware test"};
+                                "Channel (RF address)", label, "Screen", "Time", "Hardware test",
+                                "Temperature log", "Humidity log"};
         for (uint8_t row = 0; row < kBackRow; ++row) {
-            drawRow(labels[row], row, 26 + row * 14, 13);
+            drawRow(labels[row], row, 25 + row * 12, 11);
         }
         if (radioMessage != nullptr) {
             gSubPageGfx.setTextColor(TFT_ORANGE, kUiBg);
             gSubPageGfx.drawString(radioMessage, 10, 142, 1);
         }
         drawPageFooter("TURN=select  PRESS=action  USER=back", cursor == kBackRow);
+    } else if (view == View::Log) {
+        log_graph::draw();
     } else if (view == View::Screen) {
         drawPageHeader("Screen");
         const String delayLabel = String("Dim after: ") + autoDimTimeoutLabel();

@@ -6,6 +6,12 @@
 #include <esp_timer.h>
 
 namespace temperature_log {
+struct Reading {
+    uint32_t seconds;
+    float temperature;
+    float humidity;
+};
+
 namespace {
 constexpr uint32_t kDaySeconds = 86400;
 constexpr uint32_t kRetentionSeconds = 30 * kDaySeconds;
@@ -14,12 +20,6 @@ constexpr uint32_t kRamIntervalSeconds = 60;
 constexpr uint32_t kRamRetentionSeconds = 3600;
 constexpr char kDirectory[] = "/readings";
 constexpr char kTempFile[] = "/readings/trim.tmp";
-
-struct Reading {
-    uint32_t seconds;
-    float temperature;
-    float humidity;
-};
 
 Reading recent[kRamRetentionSeconds / kRamIntervalSeconds]{};
 size_t oldest = 0;
@@ -73,7 +73,7 @@ bool readRow(File& file, char (&row)[48])
     return false;
 }
 
-bool validRow(const char* row, uint32_t& timestamp)
+bool parseRow(const char* row, Reading& reading)
 {
     unsigned long seconds;
     float temperature, humidity;
@@ -82,7 +82,17 @@ bool validRow(const char* row, uint32_t& timestamp)
         row[length] != '\0' || seconds == 0 || seconds > UINT32_MAX) {
         return false;
     }
-    timestamp = seconds;
+    reading = {static_cast<uint32_t>(seconds), temperature, humidity};
+    return true;
+}
+
+bool validRow(const char* row, uint32_t& timestamp)
+{
+    Reading reading{};
+    if (!parseRow(row, reading)) {
+        return false;
+    }
+    timestamp = reading.seconds;
     return true;
 }
 
@@ -358,6 +368,56 @@ bool updateHistory(const uint32_t now, const float temperature, const float humi
     return true;
 }
 }  // namespace
+
+struct HistoryReader {
+    fs::FS* source = nullptr;
+    uint32_t day = 0;
+    uint32_t lastDay = 0;
+    size_t offset = 0;
+};
+
+HistoryReader historyReader(const uint32_t start, const uint32_t end)
+{
+    HistoryReader reader;
+    reader.source = storage;
+    reader.day = start / kDaySeconds;
+    reader.lastDay = end / kDaySeconds;
+    return reader;
+}
+
+// Read a bounded batch so loading a graph does not hold up the control loop.
+bool readHistoryBatch(HistoryReader& reader, void (*accept)(const Reading&))
+{
+    if (!reader.source || reader.source != storage || reader.day > reader.lastDay) {
+        return false;
+    }
+    char path[32];
+    dailyPath(path, reader.day);
+    File file = reader.source->open(path, FILE_READ);
+    if (file && file.seek(reader.offset)) {
+        char row[48];
+        Reading reading{};
+        for (uint8_t i = 0; i < 48 && file.available(); ++i) {
+            if (readRow(file, row) && parseRow(row, reading)) {
+                accept(reading);
+            }
+        }
+        if (file.available()) {
+            reader.offset = file.position();
+            return true;
+        }
+    }
+    reader.offset = 0;
+    return ++reader.day <= reader.lastDay;
+}
+
+void readRecent(void (*accept)(const Reading&))
+{
+    constexpr size_t capacity = sizeof(recent) / sizeof(recent[0]);
+    for (size_t i = 0; i < recentCount; ++i) {
+        accept(recent[(oldest + i) % capacity]);
+    }
+}
 
 void tick(const float temperature, const float humidity, const bool valid)
 {
