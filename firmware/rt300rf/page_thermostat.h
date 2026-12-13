@@ -465,8 +465,9 @@ void drawTimedMenu()
     if (view == View::Timed) {
         drawPageHeader("Timed");
         for (uint8_t i = 0; i < kTimedWindowCount; ++i) {
-            snprintf(label, sizeof(label), "Window %u   %s", static_cast<unsigned>(i + 1),
-                     timedWindows[i].fields[kTimedEnabled] ? "Enabled" : "Disabled");
+            const char* status = i == activeTimedWindow ? "Active" :
+                                 timedWindows[i].fields[kTimedEnabled] ? "Enabled" : "Disabled";
+            snprintf(label, sizeof(label), "Window %u   %s", static_cast<unsigned>(i + 1), status);
             drawRow(label, i, 30 + i * 25, 20);
         }
         drawPageFooter("TURN=select  PRESS=open  USER=back", cursor == kTimedWindowCount);
