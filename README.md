@@ -88,9 +88,7 @@ From the thermostat, press the dial for **Thermostat Settings** and select **WiF
 
 Use **Forget profile** to remove a saved network, or **Enable/disable profile** to control whether the firmware uses it for automatic connections. Disabling a profile keeps its credentials.
 
-You can also set up a network from the USB serial monitor while the WiFi page is open. Type `wifi set 1`, then enter the SSID and password on separate lines when prompted. Send an empty password line for an open network.
-
-Use `wifi set 2` for a second network, `wifi list` to see saved SSIDs, or `wifi clear 1` / `wifi clear 2` to remove a profile. The connection runs in the background, tries enabled profiles directly at boot, and stays active when you leave the Wi-Fi page. The network list refreshes only when you request a scan. Thermostat control continues locally.
+The connection runs in the background, tries enabled profiles directly at boot, and stays active when you leave the Wi-Fi page. The network list refreshes only when you request a scan. Thermostat control continues locally.
 
 ## MQTT
 

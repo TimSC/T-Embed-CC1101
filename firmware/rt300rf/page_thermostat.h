@@ -301,6 +301,91 @@ void drawRow(const char* label, const uint8_t index, const int16_t y, const int1
     gSubPageGfx.setTextColor(selected ? TFT_BLACK : TFT_WHITE, bg);
     gSubPageGfx.drawString(label, 18, y + (height - 8) / 2, 1);
 }
+
+void drawReading(const char* label, const float value, const bool valid,
+                 const int16_t centerX, const uint16_t color)
+{
+    gSubPageGfx.setTextColor(kUiMuted, kUiBg);
+    gSubPageGfx.drawCentreString(label, centerX, 30, 2);
+    char reading[16] = "--.-";
+    if (valid) {
+        snprintf(reading, sizeof(reading), "%.1f", value);
+    }
+    // Five-character readings such as 100.0 exceed one column in font 6.
+    const uint8_t font = strlen(reading) <= 4 ? 6 : 4;
+    static TFT_eSprite glyphs(nullptr);
+    constexpr int16_t baseline = 97;
+    glyphs.setColorDepth(1);
+    if (!glyphs.created() && !glyphs.createSprite(128, 48)) {
+        gSubPageGfx.setTextColor(color, kUiBg);
+        gSubPageGfx.drawCentreString(reading, centerX, 71, 4);
+        return;
+    }
+    glyphs.fillSprite(0);
+    glyphs.setTextColor(1, 0);
+    const int16_t sourceWidth = glyphs.drawString(reading, 0, 0, font);
+    const int16_t sourceHeight = glyphs.fontHeight(font);
+    const int16_t width = (sourceWidth * 9 + 5) / 10;
+    const int16_t height = (sourceHeight * 9 + 5) / 10;
+    const int16_t left = centerX - width / 2;
+    for (int16_t y = 0; y < height; ++y) {
+        const int16_t sourceY = y * sourceHeight / height;
+        int16_t start = -1;
+        for (int16_t x = 0; x <= width; ++x) {
+            if (x < width && glyphs.readPixelValue(x * sourceWidth / width, sourceY) == 1) {
+                if (start < 0) {
+                    start = x;
+                }
+            } else if (start >= 0) {
+                gSubPageGfx.drawFastHLine(left + start, baseline - height + y, x - start, color);
+                start = -1;
+            }
+        }
+    }
+}
+
+void drawReadings(const int16_t width)
+{
+    const int16_t center = width / 2;
+    const bool showSensorError = sampleError != nullptr;
+    const uint16_t currentColor = heatRequested || showSensorError ? TFT_ORANGE : TFT_CYAN;
+    drawPageHeader("Thermostat");
+
+    const int16_t roomX = width / 6;
+    const int16_t humidityX = width - roomX;
+    drawReading("Room (C)", roomC, !showSensorError, roomX, currentColor);
+    drawReading("Target (C)", target / 10.0f, true, center, TFT_GREEN);
+    drawReading("Humidity (% RH)", roomHumidityRh, !showSensorError, humidityX, currentColor);
+    if (targetFocused) {
+        gSubPageGfx.drawFastHLine(center - 27, 99, 54, TFT_GREEN);
+    }
+
+    gSubPageGfx.setTextColor(TFT_WHITE, kUiBg);
+    const char* demand = radioEnabled ? (heatRequested ? "Heat request: ON" : "Heat request: OFF") :
+        (heatRequested ? "Simulated heat demand: ON" : "Simulated heat demand: OFF");
+    gSubPageGfx.drawCentreString(demand, center, 115, 1);
+    if (showSensorError) {
+        gSubPageGfx.setTextColor(TFT_ORANGE, kUiBg);
+        gSubPageGfx.drawCentreString(sampleError, center, 104, 1);
+    }
+    if (radioMessage != nullptr) {
+        gSubPageGfx.setTextColor(TFT_WHITE, kUiBg);
+        gSubPageGfx.drawCentreString(radioMessage, center, 127, 1);
+    }
+    if (!radioDetected) {
+        gSubPageGfx.setTextColor(TFT_ORANGE, kUiBg);
+        gSubPageGfx.drawCentreString("CC1101 not detected", center, 139, 1);
+    } else if (txNotice.text != nullptr) {
+        if (!txNotice.shown) {
+            txNotice.shownAtMs = millis();
+            txNotice.shown = true;
+        }
+        gSubPageGfx.setTextColor(txNotice.color, kUiBg);
+        gSubPageGfx.drawCentreString(txNotice.text, center, 139, 1);
+    }
+    drawPageFooter(targetFocused ? "TURN=target  PRESS=settings  USER=cancel" : "TURN=target  PRESS=settings",
+                   false, false);
+}
 }  // namespace
 
 void begin(const bool watchdogReady)
@@ -592,87 +677,7 @@ void render()
     const int16_t center = width / 2;
 
     if (view == View::Current) {
-        const bool showSensorError = sampleError != nullptr;
-        const uint16_t currentColor = heatRequested || showSensorError ? TFT_ORANGE : TFT_CYAN;
-        drawPageHeader("Thermostat");
-
-        const int16_t roomX = width / 6;
-        const int16_t humidityX = width - roomX;
-        gSubPageGfx.setTextColor(kUiMuted, kUiBg);
-        gSubPageGfx.drawCentreString("Room (C)", roomX, 30, 2);
-        gSubPageGfx.drawCentreString("Target (C)", center, 30, 2);
-        gSubPageGfx.drawCentreString("Humidity (% RH)", humidityX, 30, 2);
-
-        const auto drawReading = [](const char* reading, const int16_t centerX, const uint16_t color) {
-            // Five-character readings such as 100.0 exceed one column in font 6.
-            const uint8_t font = strlen(reading) <= 4 ? 6 : 4;
-            static TFT_eSprite glyphs(nullptr);
-            constexpr int16_t baseline = 97;
-            glyphs.setColorDepth(1);
-            if (!glyphs.created() && !glyphs.createSprite(128, 48)) {
-                gSubPageGfx.setTextColor(color, kUiBg);
-                gSubPageGfx.drawCentreString(reading, centerX, 71, 4);
-                return;
-            }
-            glyphs.fillSprite(0);
-            glyphs.setTextColor(1, 0);
-            const int16_t sourceWidth = glyphs.drawString(reading, 0, 0, font);
-            const int16_t sourceHeight = glyphs.fontHeight(font);
-            const int16_t width = (sourceWidth * 9 + 5) / 10;
-            const int16_t height = (sourceHeight * 9 + 5) / 10;
-            const int16_t left = centerX - width / 2;
-            for (int16_t y = 0; y < height; ++y) {
-                const int16_t sourceY = y * sourceHeight / height;
-                int16_t start = -1;
-                for (int16_t x = 0; x <= width; ++x) {
-                    if (x < width && glyphs.readPixelValue(x * sourceWidth / width, sourceY) == 1) {
-                        if (start < 0) {
-                            start = x;
-                        }
-                    } else if (start >= 0) {
-                        gSubPageGfx.drawFastHLine(left + start, baseline - height + y, x - start, color);
-                        start = -1;
-                    }
-                }
-            }
-        };
-
-        char value[16];
-        snprintf(value, sizeof(value), "%.1f", roomC);
-        drawReading(showSensorError ? "--.-" : value, roomX, currentColor);
-        snprintf(value, sizeof(value), "%.1f", target / 10.0f);
-        drawReading(value, center, TFT_GREEN);
-        if (targetFocused) {
-            gSubPageGfx.drawFastHLine(center - 27, 99, 54, TFT_GREEN);
-        }
-        snprintf(value, sizeof(value), "%.1f", roomHumidityRh);
-        drawReading(showSensorError ? "--.-" : value, humidityX, currentColor);
-
-        gSubPageGfx.setTextColor(TFT_WHITE, kUiBg);
-        const char* demand = radioEnabled ? (heatRequested ? "Heat request: ON" : "Heat request: OFF") :
-            (heatRequested ? "Simulated heat demand: ON" : "Simulated heat demand: OFF");
-        gSubPageGfx.drawCentreString(demand, center, 115, 1);
-        if (showSensorError) {
-            gSubPageGfx.setTextColor(TFT_ORANGE, kUiBg);
-            gSubPageGfx.drawCentreString(sampleError, center, 104, 1);
-        }
-        if (radioMessage != nullptr) {
-            gSubPageGfx.setTextColor(TFT_WHITE, kUiBg);
-            gSubPageGfx.drawCentreString(radioMessage, center, 127, 1);
-        }
-        if (!radioDetected) {
-            gSubPageGfx.setTextColor(TFT_ORANGE, kUiBg);
-            gSubPageGfx.drawCentreString("CC1101 not detected", center, 139, 1);
-        } else if (txNotice.text != nullptr) {
-            if (!txNotice.shown) {
-                txNotice.shownAtMs = millis();
-                txNotice.shown = true;
-            }
-            gSubPageGfx.setTextColor(txNotice.color, kUiBg);
-            gSubPageGfx.drawCentreString(txNotice.text, center, 139, 1);
-        }
-        drawPageFooter(targetFocused ? "TURN=target  PRESS=settings  USER=cancel" : "TURN=target  PRESS=settings",
-                       false, false);
+        drawReadings(width);
     } else if (view == View::Settings) {
         drawPageHeader("Thermostat Settings");
         char label[40];
