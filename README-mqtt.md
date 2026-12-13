@@ -21,4 +21,4 @@ Subscribe to `<prefix>/#` to see all topics. Use availability to check whether t
 
 MQTT setpoints use the same 5–35 °C range and 0.5 °C steps as the dial. Values within range are rounded to the nearest step, then saved and published on `target`. Changing the setpoint with the dial also updates `target` when the edit is committed. The thermostat ignores retained commands replayed at subscription time.
 
-An MQTT setpoint takes effect immediately. If the room-temperature screen is visible, it shows the new target for five seconds before returning to the room reading.
+An MQTT setpoint takes effect immediately. If the thermostat readings are visible, the new target is underlined for five seconds.

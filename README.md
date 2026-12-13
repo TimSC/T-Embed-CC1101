@@ -35,8 +35,8 @@ pio device monitor --port /dev/ttyACM0 --baud 115200
 
 ## Use the thermostat
 
-1. The device opens directly to **Thermostat**, showing current temperature and relative humidity. The current reading is orange while the thermostat calls for heat and light blue otherwise.
-2. Turn the dial to show the green target temperature. Keep turning to adjust the target in **0.5 °C** steps. The display returns to the current temperature after **five seconds** without dial input.
+1. The device opens directly to **Thermostat**, showing current temperature, target temperature, and relative humidity. The current reading is orange while the thermostat calls for heat and light blue otherwise.
+2. Turn the dial to adjust the green target temperature in **0.5 °C** steps. The target is underlined while editing and takes effect after **five seconds** without dial input.
 3. Press the center of the dial (**BOOT**) to open settings. Use **USER** to go back. Settings include the RF address, maximum duty-cycle setting, and **Radio TX** toggle.
 
 Open **Thermostat → Settings → Screen** to set the idle dimming delay and brightness. The default is **30 seconds** at **25%** backlight level. Turn the dial or press either button to restore full brightness. Dimming keeps the thermostat and networking running.

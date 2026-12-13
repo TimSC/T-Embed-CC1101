@@ -5,7 +5,7 @@
 
 namespace page_thermostat {
 namespace {
-enum class View : uint8_t { Current, Target, Settings, Address, DutyCycle, Wifi, Mqtt, Screen };
+enum class View : uint8_t { Current, Settings, Address, DutyCycle, Wifi, Mqtt, Screen };
 enum class SendResult : uint8_t { NotAttempted, Sent, Failed };
 enum class PendingTx : uint8_t { None, On, Off };
 
@@ -65,6 +65,7 @@ uint8_t cursor = 0;
 int32_t encSnapshot = 0;
 uint32_t lastSampleMs = 0;
 uint32_t lastTargetInputMs = 0;
+bool targetFocused = false;
 float roomC = 0.0f;
 float roomHumidityRh = 0.0f;
 const char* sampleError = nullptr;
@@ -107,7 +108,7 @@ void sample()
     lastSampleMs = millis();
     sampleError = sht41::readMeasurement(roomC, roomHumidityRh);
     updateDemand();
-    if (view == View::Current || view == View::Target) {
+    if (view == View::Current) {
         dirty = true;
     }
 }
@@ -319,6 +320,7 @@ void init()
         radioDetected = page_cc1101::probeHardware(reason);
     }
     view = View::Current;
+    targetFocused = false;
     cursor = 0;
     encSnapshot = g.encRaw;
     txNotice = {};
@@ -344,7 +346,7 @@ void tick()
             target = static_cast<uint16_t>(lroundf(remoteTarget * 10.0f / kTargetStep) * kTargetStep);
             applyTarget();
             if (g.activePage == PageId::Thermostat && view == View::Current) {
-                view = View::Target;
+                targetFocused = true;
                 lastTargetInputMs = millis();
             }
             dirty = true;
@@ -384,42 +386,32 @@ void update()
     const bool press = takeEncoderButton();
     const bool back = takeUserButton();
 
-    if (view == View::Current || view == View::Target) {
-        if (back) {
-            if (view == View::Target) {
+    if (view == View::Current) {
+        if (back || press) {
+            if (targetFocused) {
                 target = activeTarget;
-                view = View::Current;
+                targetFocused = false;
                 dirty = true;
             }
-            return;
-        }
-        if (press) {
-            if (view == View::Target) {
-                // Leaving the target screen for settings discards the
-                // uncommitted edit; the stored target stays in force.
-                target = activeTarget;
+            if (press) {
+                saveSettings();
+                view = View::Settings;
+                cursor = 0;
+                dirty = true;
             }
-            saveSettings();
-            view = View::Settings;
-            cursor = 0;
         } else if (delta != 0) {
-            if (view == View::Target) {
-                const int32_t bounded = constrain(delta, -60, 60);
-                target = constrain(target + bounded * kTargetStep, kMinTarget, kMaxTarget);
-                // Demand is only committed when the target screen falls back
-                // to the current readings, not while the encoder is turning.
-            }
-            view = View::Target;
+            const int32_t bounded = constrain(delta, -60, 60);
+            target = constrain(target + bounded * kTargetStep, kMinTarget, kMaxTarget);
+            targetFocused = true;
             lastTargetInputMs = millis();
-        } else if (view == View::Target && millis() - lastTargetInputMs >= kTargetDisplayMs) {
+            dirty = true;
+        } else if (targetFocused && millis() - lastTargetInputMs >= kTargetDisplayMs) {
             if (target != activeTarget) {
                 applyTarget();
             }
-            view = View::Current;
-        } else {
-            return;
+            targetFocused = false;
+            dirty = true;
         }
-        dirty = true;
         return;
     }
 
@@ -510,35 +502,45 @@ void render()
     gSubPageGfx.fillRect(0, 0, width, gSubPageGfx.height(), kUiBg);
     const int16_t center = width / 2;
 
-    if (view == View::Current || view == View::Target) {
-        const bool editing = view == View::Target;
-        const bool showSensorError = !editing && sampleError != nullptr;
+    if (view == View::Current) {
+        const bool showSensorError = sampleError != nullptr;
         const uint16_t currentColor = heatRequested || showSensorError ? TFT_ORANGE : TFT_CYAN;
-        const uint16_t temperatureColor = editing ? TFT_GREEN : currentColor;
         drawPageHeader("Thermostat");
-        gSubPageGfx.setTextColor(temperatureColor, kUiBg);
-        gSubPageGfx.drawCentreString(editing ? "Target temperature" : "Room temperature", center, 37, 2);
-        char value[24];
-        if (showSensorError) {
-            snprintf(value, sizeof(value), "--.- C");
-        } else {
-            snprintf(value, sizeof(value), "%.1f C", editing ? target / 10.0f : roomC);
+
+        const int16_t roomX = width / 6;
+        const int16_t humidityX = width - roomX;
+        gSubPageGfx.setTextColor(kUiMuted, kUiBg);
+        gSubPageGfx.drawCentreString("Room (C)", roomX, 35, 2);
+        gSubPageGfx.drawCentreString("Target (C)", center, 35, 2);
+        gSubPageGfx.drawCentreString("Humidity (% RH)", humidityX, 35, 2);
+
+        char value[16];
+        gSubPageGfx.setTextColor(currentColor, kUiBg);
+        snprintf(value, sizeof(value), "%.1f", roomC);
+        gSubPageGfx.drawCentreString(showSensorError ? "--.-" : value, roomX, 57, 4);
+        gSubPageGfx.setTextColor(TFT_GREEN, kUiBg);
+        snprintf(value, sizeof(value), "%.1f", target / 10.0f);
+        gSubPageGfx.drawCentreString(value, center, 57, 4);
+        if (targetFocused) {
+            gSubPageGfx.drawFastHLine(center - 27, 86, 54, TFT_GREEN);
         }
-        gSubPageGfx.drawCentreString(value, center, 62, 4);
-        if (showSensorError) {
-            gSubPageGfx.drawCentreString(sampleError, center, 95, 2);
-        } else if (!editing) {
-            snprintf(value, sizeof(value), "Humidity %.1f%% RH", roomHumidityRh);
-            gSubPageGfx.drawCentreString(value, center, 95, 2);
-        }
+        gSubPageGfx.setTextColor(currentColor, kUiBg);
+        snprintf(value, sizeof(value), "%.1f", roomHumidityRh);
+        gSubPageGfx.drawCentreString(showSensorError ? "--.-" : value, humidityX, 57, 4);
+
         gSubPageGfx.setTextColor(TFT_WHITE, kUiBg);
         const char* demand = radioEnabled ? (heatRequested ? "Heat request: ON" : "Heat request: OFF") :
             (heatRequested ? "Simulated heat demand: ON" : "Simulated heat demand: OFF");
-        if (radioMessage != nullptr || !showSensorError) {
-            gSubPageGfx.drawCentreString(radioMessage != nullptr ? radioMessage :
-                sampleError != nullptr ? sampleError : demand, center, 116, 1);
+        gSubPageGfx.drawCentreString(demand, center, 106, 1);
+        if (showSensorError) {
+            gSubPageGfx.setTextColor(TFT_ORANGE, kUiBg);
+            gSubPageGfx.drawCentreString(sampleError, center, 95, 1);
         }
-        if (!editing && !radioDetected) {
+        if (radioMessage != nullptr) {
+            gSubPageGfx.setTextColor(TFT_WHITE, kUiBg);
+            gSubPageGfx.drawCentreString(radioMessage, center, 119, 1);
+        }
+        if (!radioDetected) {
             gSubPageGfx.setTextColor(TFT_ORANGE, kUiBg);
             gSubPageGfx.drawCentreString("CC1101 not detected", center, 134, 1);
         } else if (txNotice.text != nullptr) {
@@ -549,8 +551,8 @@ void render()
             gSubPageGfx.setTextColor(txNotice.color, kUiBg);
             gSubPageGfx.drawCentreString(txNotice.text, center, 134, 1);
         }
-        drawPageFooter(editing ? "TURN=target  PRESS=settings  USER=back" : "TURN=target  PRESS=settings",
-                       false, editing);
+        drawPageFooter(targetFocused ? "TURN=target  PRESS=settings  USER=cancel" : "TURN=target  PRESS=settings",
+                       false, false);
     } else if (view == View::Settings) {
         drawPageHeader("Thermostat Settings");
         char label[40];
