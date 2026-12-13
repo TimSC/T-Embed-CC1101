@@ -2,13 +2,16 @@
 
 #include "sht41.h"
 #include "mqtt_settings_ui.h"
+#include "time_sync.h"
 
 namespace page_thermostat {
 namespace {
-enum class View : uint8_t { Current, Settings, Address, DutyCycle, Wifi, Mqtt, Screen };
+enum class View : uint8_t { Current, Settings, Address, DutyCycle, Wifi, Mqtt, Screen, Time };
 enum class SendResult : uint8_t { NotAttempted, Sent, Failed };
 enum class PendingTx : uint8_t { None, On, Off };
-enum SettingsRow : uint8_t { kWifiRow, kMqttRow, kRadioRow, kAddressRow, kDutyRow, kScreenRow, kHardwareRow, kBackRow };
+enum SettingsRow : uint8_t {
+    kWifiRow, kMqttRow, kRadioRow, kAddressRow, kDutyRow, kScreenRow, kTimeRow, kHardwareRow, kBackRow,
+};
 
 constexpr uint16_t kDefaultTarget = 200;
 constexpr uint16_t kMinTarget = 50;
@@ -74,6 +77,18 @@ bool heatRequested = false;
 thermostat_mqtt::HeatSignal lastSentHeat = thermostat_mqtt::HeatSignal::Unknown;
 bool dirty = true;
 const char* mqttStatus = nullptr;
+uint32_t lastTimeRedrawMs = 0;
+const char* timeMenuError = nullptr;
+RotaryTextEditor ntpServerEditor;
+constexpr uint8_t kPrimaryNtpRow = 2;
+constexpr uint8_t kFallbackNtpRow = 3;
+constexpr uint8_t kSyncNowRow = 4;
+constexpr uint8_t kTimeBackRow = 5;
+
+const char* saveNtpServer(const char* value)
+{
+    return time_sync::saveServer(cursor == kFallbackNtpRow, value);
+}
 
 void flashTxNotice(const char* text, const uint16_t color)
 {
@@ -312,6 +327,7 @@ void begin(const bool watchdogReady)
     radioDetected = page_cc1101::probeHardware(reason);
     sample();
     thermostat_mqtt::begin();
+    time_sync::begin();
 }
 
 void init()
@@ -330,6 +346,11 @@ void init()
 
 void tick()
 {
+    time_sync::tick();
+    if (view == View::Time && millis() - lastTimeRedrawMs >= 1000) {
+        lastTimeRedrawMs = millis();
+        dirty = true;
+    }
     if (mayHaveRequestedHeat && millis() - lastSampleMs >= kSampleTimeoutMs) {
         offRequired = true;
     }
@@ -387,6 +408,11 @@ void update()
     const bool press = takeEncoderButton();
     const bool back = takeUserButton();
 
+    if (view == View::Time && ntpServerEditor.active()) {
+        dirty |= ntpServerEditor.update(delta, press, back, saveNtpServer);
+        return;
+    }
+
     if (view == View::Current) {
         if (back || press) {
             if (targetFocused) {
@@ -425,11 +451,12 @@ void update()
         return;
     }
 
-    const uint8_t backRow = view == View::Settings ? kBackRow : view == View::Screen ? 2 :
+    const uint8_t backRow = view == View::Settings ? kBackRow : view == View::Time ? kTimeBackRow : view == View::Screen ? 2 :
         view == View::DutyCycle ? kDutyCycleCount : kJumperCount;
     if (delta != 0) {
         const int32_t count = backRow + 1;
         cursor = (cursor + delta % count + count) % count;
+        timeMenuError = nullptr;
         dirty = true;
     }
     if (back || (press && cursor == backRow)) {
@@ -437,13 +464,26 @@ void update()
         if (view == View::Settings) {
             view = View::Current;
         } else {
-            cursor = view == View::Screen ? kScreenRow : view == View::DutyCycle ? kDutyRow : kAddressRow;
+            cursor = view == View::Screen ? kScreenRow : view == View::Time ? kTimeRow :
+                view == View::DutyCycle ? kDutyRow : kAddressRow;
             view = View::Settings;
         }
         dirty = true;
     } else if (press) {
         if (view == View::Screen) {
             cycleScreenSetting(cursor == 0);
+        } else if (view == View::Time) {
+            timeMenuError = nullptr;
+            if (cursor == kPrimaryNtpRow || cursor == kFallbackNtpRow) {
+                ntpServerEditor.start(time_sync::server(cursor == kFallbackNtpRow), time_sync::kServerCapacity - 1,
+                                      "0123456789.abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-");
+            } else if (cursor == kSyncNowRow) {
+                if (!time_sync::requestSync()) {
+                    timeMenuError = "Enable WiFi time sync first";
+                }
+            } else if (!(cursor == 0 ? time_sync::toggle() : time_sync::nextZone())) {
+                timeMenuError = "Could not save time settings";
+            }
         } else if (view == View::Address) {
             openJumpers ^= 1U << cursor;
         } else if (view == View::DutyCycle) {
@@ -472,6 +512,10 @@ void update()
         } else if (cursor == kScreenRow) {
             view = View::Screen;
             cursor = 0;
+        } else if (cursor == kTimeRow) {
+            view = View::Time;
+            cursor = 0;
+            timeMenuError = nullptr;
         } else if (cursor == kHardwareRow) {
             enterHardwareTestMenu();
         } else if (radioInUse()) {
@@ -593,9 +637,9 @@ void render()
             ? (lastSend == SendResult::NotAttempted && sampleError != nullptr ? "Radio TX  Waiting for sensor" : "Radio TX  Enabled")
             : (mayHaveRequestedHeat ? "Radio TX  Stopping" : "Radio TX  Disabled");
         const char* labels[] = {"WiFi settings", "MQTT settings", radioLabel,
-                                "Channel (RF address)", label, "Screen", "Hardware test"};
+                                "Channel (RF address)", label, "Screen", "Time", "Hardware test"};
         for (uint8_t row = 0; row < kBackRow; ++row) {
-            drawRow(labels[row], row, 26 + row * 16, 15);
+            drawRow(labels[row], row, 26 + row * 14, 13);
         }
         if (radioMessage != nullptr) {
             gSubPageGfx.setTextColor(TFT_ORANGE, kUiBg);
@@ -612,6 +656,31 @@ void render()
         gSubPageGfx.setTextColor(kUiMuted, kUiBg);
         gSubPageGfx.drawString("Turn the dial or press a button to brighten", 10, 122, 1);
         drawPageFooter("TURN=select  PRESS=change  USER=back", cursor == 2);
+    } else if (view == View::Time) {
+        if (ntpServerEditor.active()) {
+            const bool fallback = cursor == kFallbackNtpRow;
+            ntpServerEditor.draw(fallback ? "Fallback NTP server" : "Primary NTP server",
+                                 fallback ? "Leave empty to disable fallback" : "Hostname or IPv4 address", false);
+        } else {
+            drawPageHeader("Time");
+            char clock[48];
+            gSubPageGfx.setTextColor(TFT_CYAN, kUiBg);
+            gSubPageGfx.drawCentreString(time_sync::formatLocalTime(clock, sizeof(clock)) ? clock : "Time not set",
+                                         center, 28, 2);
+            drawRow(time_sync::isEnabled() ? "WiFi time sync: On" : "WiFi time sync: Off", 0, 48, 15);
+            const String zoneLabel = String("Time zone: ") + time_sync::zoneName();
+            drawRow(zoneLabel.c_str(), 1, 65, 15);
+            const char* fallback = time_sync::server(true);
+            char serverLabel[48];
+            snprintf(serverLabel, sizeof(serverLabel), "Primary NTP: %.32s", time_sync::server(false));
+            drawRow(serverLabel, kPrimaryNtpRow, 82, 15);
+            snprintf(serverLabel, sizeof(serverLabel), "Fallback NTP: %.32s", fallback[0] ? fallback : "Off");
+            drawRow(serverLabel, kFallbackNtpRow, 99, 15);
+            drawRow("Sync now", kSyncNowRow, 116, 15);
+            gSubPageGfx.setTextColor(timeMenuError ? TFT_ORANGE : kUiMuted, kUiBg);
+            gSubPageGfx.drawCentreString(timeMenuError ? timeMenuError : time_sync::status(), center, 138, 1);
+            drawPageFooter("TURN=select  PRESS=change  USER=back", cursor == kTimeBackRow);
+        }
     } else if (view == View::Mqtt) {
         mqtt_settings_ui::draw();
     } else if (view == View::Address) {
@@ -648,6 +717,7 @@ void resumeSettings()
 
 void deinit()
 {
+    ntpServerEditor.finish();
     if (view == View::Wifi) {
         page_wifi::deinit();
     }

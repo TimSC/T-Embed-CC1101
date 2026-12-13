@@ -41,6 +41,10 @@ pio device monitor --port /dev/ttyACM0 --baud 115200
 
 Open **Thermostat → Settings → Screen** to set the idle dimming delay and brightness. The default is **30 seconds** at **25%** backlight level. Turn the dial or press either button to restore full brightness. Dimming keeps the thermostat and networking running.
 
+Open **Thermostat → Settings → Time** to view the local clock, turn Wi‑Fi time sync on or off, choose a time zone, or select **Sync now**. Sync is enabled by default and the initial zone is UK / Ireland, with automatic seasonal clock changes. Both settings survive a reboot. Once synchronized, the clock continues running while the device is powered, including during a Wi‑Fi outage.
+
+Edit **Primary NTP** or **Fallback NTP** in the same menu to use a hostname or IPv4 address. The defaults are `pool.ntp.org` and `time.cloudflare.com`. Turn the dial to change a character, press **BOOT** or **USER** to move forward or back, and hold **BOOT** for two seconds to save. Hold **USER** to erase from the cursor onward. Saving restarts sync when Wi‑Fi time sync is enabled and connected. Leave the fallback blank to use only the primary.
+
 The target defaults to **20 °C**. The thermostat requests heat at **0.5 °C below** the target and cancels it at **0.5 °C above** the target. The target, jumper selection, and duty-cycle setting survive a restart.
 
 ## Radio behavior

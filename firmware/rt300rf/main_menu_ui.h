@@ -36,7 +36,7 @@ struct MainMenuInsight {
 
 static constexpr MainMenuInsight kMainMenuInsights[] = {
     {"Gauge and PMU",   "Charge and USB"},
-    {"SPI and RF path", "Packet and RSSI"},
+    {"Radio TX must",   "be disabled"},
     {"IR TX and RX",    "Preset carrier"},
     {"Audio self-test", "MIC & speaker"},
     {"PN532 detect",    "UID and state"},

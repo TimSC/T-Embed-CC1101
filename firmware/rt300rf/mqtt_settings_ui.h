@@ -1,38 +1,14 @@
 #pragma once
 
 #include "thermostat_mqtt.h"
+#include "rotary_text_editor.h"
 
 namespace mqtt_settings_ui {
 namespace {
 enum Row : uint8_t { Publishing, Broker, Prefix, Username, Password, Back };
-constexpr uint32_t kHoldMs = 2000;
-
-char edit[sizeof(thermostat_mqtt::Settings::uri)]{};
-size_t position = 0;
-size_t limit = 0;
-const char* alphabet = nullptr;
+RotaryTextEditor editor;
 const char* error = nullptr;
 Row row = Publishing;
-bool editing = false;
-
-struct ButtonPress {
-    bool pending = false;
-
-    enum Action : uint8_t { None, Short, Long };
-
-    Action update(const Btn& button, const bool pressed)
-    {
-        pending |= pressed;
-        if (!pending || (button.pressed && millis() - button.lastChangeMs < kHoldMs)) {
-            return None;
-        }
-        pending = false;
-        return button.pressed ? Long : Short;
-    }
-};
-
-ButtonPress boot;
-ButtonPress user;
 
 const char* fieldLabel()
 {
@@ -54,6 +30,8 @@ void startEdit()
 {
     const auto& settings = thermostat_mqtt::settings;
     const char* value;
+    size_t limit;
+    const char* alphabet;
     switch (row) {
         case Broker:
             value = brokerAddress();
@@ -76,14 +54,10 @@ void startEdit()
             alphabet = kRotaryTextChars;
             break;
     }
-    snprintf(edit, limit + 1, "%s", value);
-    position = 0;
-    boot = {};
-    user = {};
-    editing = true;
+    editor.start(value, limit, alphabet);
 }
 
-bool saveEdit()
+const char* saveEdit(const char* edit)
 {
     auto updated = thermostat_mqtt::settings;
     switch (row) {
@@ -91,14 +65,12 @@ bool saveEdit()
             snprintf(updated.uri, sizeof(updated.uri), "mqtt://%.*s",
                      static_cast<int>(sizeof(updated.uri) - sizeof("mqtt://")), edit);
             if (!thermostat_mqtt::validUri(updated.uri)) {
-                error = "Enter a host or IP, optionally followed by :port";
-                return false;
+                return "Enter a host or IP, optionally followed by :port";
             }
             break;
         case Prefix:
             if (!thermostat_mqtt::validPrefix(edit)) {
-                error = "Use a prefix without leading or trailing slashes";
-                return false;
+                return "Use a prefix without leading or trailing slashes";
             }
             strcpy(updated.prefix, edit);
             break;
@@ -109,77 +81,9 @@ bool saveEdit()
             strcpy(updated.password, edit);
             break;
         default:
-            return false;
+            return "Select an MQTT setting";
     }
-    if (!thermostat_mqtt::save(updated)) {
-        error = "Could not save MQTT settings";
-        return false;
-    }
-    return true;
-}
-
-void finishEdit()
-{
-    memset(edit, 0, sizeof(edit));
-    editing = false;
-}
-
-bool updateEditor(const int32_t delta, const bool press, const bool back)
-{
-    const auto bootAction = boot.update(g.encBtn, press);
-    const auto userAction = user.update(g.usrBtn, back);
-    if (!delta && bootAction == ButtonPress::None && userAction == ButtonPress::None) {
-        return false;
-    }
-    error = nullptr;
-    if (delta) {
-        const int32_t count = strlen(alphabet);
-        const char* found = edit[position] ? strchr(alphabet, edit[position]) : nullptr;
-        const int32_t index = found ? found - alphabet : (delta > 0 ? count - 1 : 0);
-        edit[position] = alphabet[(index + delta % count + count) % count];
-    }
-    if (bootAction == ButtonPress::Long && saveEdit()) {
-        finishEdit();
-    } else if (bootAction == ButtonPress::Short && edit[position] && position + 1 < limit) {
-        ++position;
-    } else if (userAction == ButtonPress::Long) {
-        memset(edit + position, 0, sizeof(edit) - position);
-    } else if (userAction == ButtonPress::Short) {
-        if (position > 0) {
-            --position;
-        } else {
-            finishEdit();
-        }
-    }
-    return true;
-}
-
-void drawEditor()
-{
-    drawPageHeader(fieldLabel());
-    gSubPageGfx.setTextColor(kUiMuted, kUiBg);
-    const char* hint = row == Broker ? "Host or IP[:port] (default port 1883)" :
-        row == Prefix ? "Leave empty for the device prefix" : "Leave empty when no login is required";
-    gSubPageGfx.drawString(hint, 10, 32, 1);
-    constexpr size_t columns = 24;
-    constexpr size_t pageSize = 3 * columns;
-    const size_t first = position / pageSize * pageSize;
-    const size_t length = strlen(edit);
-    for (size_t i = first; i < first + pageSize && (i < length || i <= position); ++i) {
-        const size_t cell = i - first;
-        const int16_t x = 10 + (cell % columns) * 12;
-        const int16_t y = 48 + (cell / columns) * 21;
-        const bool focused = i == position;
-        const char glyph[] = {row == Password && !focused ? '*' : edit[i], '\0'};
-        gSubPageGfx.setTextColor(focused ? TFT_CYAN : TFT_WHITE, kUiBg);
-        gSubPageGfx.drawString(glyph, x, y, 2);
-        if (focused) {
-            gSubPageGfx.drawFastHLine(x, y + 16, 10, TFT_CYAN);
-        }
-    }
-    gSubPageGfx.setTextColor(error ? TFT_ORANGE : kUiMuted, kUiBg);
-    gSubPageGfx.drawString(error ? error : "HOLD BOOT=save  HOLD USER=erase from cursor", 10, 131, 1);
-    drawPageFooter(position ? "TURN=char  BOOT=next  USER=prev" : "TURN=char  BOOT=next  USER=cancel");
+    return thermostat_mqtt::save(updated) ? nullptr : "Could not save MQTT settings";
 }
 
 void drawSetting(const Row item, const int16_t y, const char* label, const char* value)
@@ -198,19 +102,19 @@ void init()
 {
     row = Publishing;
     error = nullptr;
-    finishEdit();
+    editor.finish();
 }
 
 void deinit()
 {
-    finishEdit();
+    editor.finish();
     thermostat_mqtt::resetInput();
 }
 
 bool update(const int32_t delta, const bool press, const bool back, bool& dirty)
 {
-    if (editing) {
-        dirty |= updateEditor(delta, press, back);
+    if (editor.active()) {
+        dirty |= editor.update(delta, press, back, saveEdit);
         return false;
     }
     if (delta) {
@@ -235,7 +139,7 @@ bool update(const int32_t delta, const bool press, const bool back, bool& dirty)
         }
         dirty = true;
     }
-    if (!editing && thermostat_mqtt::pollSerial()) {
+    if (!editor.active() && thermostat_mqtt::pollSerial()) {
         dirty = true;
     }
     return false;
@@ -243,8 +147,10 @@ bool update(const int32_t delta, const bool press, const bool back, bool& dirty)
 
 void draw()
 {
-    if (editing) {
-        drawEditor();
+    if (editor.active()) {
+        const char* hint = row == Broker ? "Host or IP[:port] (default port 1883)" :
+            row == Prefix ? "Leave empty for the device prefix" : "Leave empty when no login is required";
+        editor.draw(fieldLabel(), hint, row == Password);
         return;
     }
     const auto& settings = thermostat_mqtt::settings;
