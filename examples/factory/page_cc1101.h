@@ -300,6 +300,9 @@ void triggerLedEffect(const LedEffect effect)
 
 void setStripColor(const uint8_t r, const uint8_t g, const uint8_t b)
 {
+    if (page_ws2812::heatSignalFlashing()) {
+        return;
+    }
     for (int i = 0; i < WS2812_NUM_LEDS; ++i) {
         strip.setPixelColor(i, strip.Color(r, g, b));
     }
@@ -308,7 +311,7 @@ void setStripColor(const uint8_t r, const uint8_t g, const uint8_t b)
 
 void updateLeds()
 {
-    if (!ledDirty) {
+    if (!ledDirty || page_ws2812::heatSignalFlashing()) {
         return;
     }
 
@@ -348,10 +351,6 @@ void drawHeader()
     tft.fillRect(0, 0, tft.width(), kHeaderHeight, TFT_NAVY);
     tft.setTextColor(TFT_WHITE, TFT_NAVY);
     tft.drawString("CC1101 Send / Recv", kMarginLeft, 6, 2);
-    tft.setTextDatum(TR_DATUM);
-    tft.setTextColor(TFT_CYAN, TFT_NAVY);
-    tft.drawString("Factory", tft.width() - kMargin, 7, 1);
-    tft.setTextDatum(TL_DATUM);
 }
 
 void drawFooter(const char* msg)
@@ -1905,7 +1904,6 @@ TxResult sendSalusFrame(const uint8_t* airBytes, uint8_t length, float freqMHz,
         Serial.print(F("[CC1101] Salus TX success, "));
         Serial.print(kSalusTxRepeats);
         Serial.println(F(" repeats."));
-        triggerLedEffect(LedEffect::TxFlash);
     }
 
     (void)radio.setSyncWord(kSyncWordHigh, kSyncWordLow);

@@ -26,6 +26,7 @@
 #include "utilities.h"
 
 void requestExitSubPage();
+void enterHardwareTestMenu();
 void requestSystemSleep();
 String currentRotationLabel();
 String autoSleepPresetLabel();
@@ -33,7 +34,6 @@ String autoDimTimeoutLabel();
 void cycleDisplayRotation();
 void cycleAutoSleepPreset();
 
-namespace page_startup { void init(); void update(); void render(); void deinit(); bool shouldEnterMainMenu(); }
 namespace page_battery {
 void init();
 void update();
@@ -52,13 +52,28 @@ namespace page_nrf24   { void init(); void update(); void render(); void deinit(
 namespace page_sd      { void init(); void update(); void render(); void deinit(); }
 namespace page_ble     { void init(); void update(); void render(); void deinit(); }
 namespace page_tft     { void init(); void update(); void render(); void deinit(); }
-namespace page_ws2812  { void init(); void update(); void render(); void deinit(); }
+namespace page_ws2812 {
+void init();
+void update();
+void render();
+void deinit();
+void flashHeatSignal(bool on);
+bool heatSignalFlashing();
+}
 namespace page_setting { void init(); void update(); void render(); void deinit(); }
 
-namespace page_thermostat { void init(); void tick(); void update(); void render(); void deinit(); bool radioInUse(); }
+namespace page_thermostat {
+void init();
+void tick();
+void update();
+void render();
+void deinit();
+void resumeSettings();
+bool radioInUse();
+}
 
 enum class PageId : uint8_t {
-    MainMenu = 0,
+    HardwareTest = 0,
     Thermostat,
     Battery,
     CC1101,
@@ -107,8 +122,7 @@ struct Btn {
 };
 
 struct FactoryState {
-    PageId activePage = PageId::MainMenu;
-    bool startupVisible = true;
+    PageId activePage = PageId::Thermostat;
     int8_t menuCursor = 0;
     bool menuDirty = true;
     bool menuAlertVisible = false;
@@ -624,7 +638,7 @@ void setDisplayRotation(const uint8_t rotation)
     board_spi_deselect_all();
     gSubPageGfx.invalidate();
 
-    if (g.activePage == PageId::MainMenu) {
+    if (g.activePage == PageId::HardwareTest) {
         initMainMenuCanvas();
         g.menuDirty = true;
     }
@@ -676,26 +690,24 @@ void drawBackButton(const bool selected)
     gSubPageGfx.drawCentreString("BACK", x + w / 2, y + 3, 1);
 }
 
-void drawPageHeader(const char* title, const uint16_t accent)
+void drawPageHeader(const char* title)
 {
     gSubPageGfx.fillRect(0, 0, gSubPageGfx.width(), kHeaderH, TFT_NAVY);
     gSubPageGfx.setTextDatum(TL_DATUM);
     gSubPageGfx.setTextColor(TFT_WHITE, TFT_NAVY);
     gSubPageGfx.drawString(title, kMargin, 5, 2);
-    gSubPageGfx.setTextDatum(TR_DATUM);
-    gSubPageGfx.setTextColor(accent, TFT_NAVY);
-    gSubPageGfx.drawString("Factory", gSubPageGfx.width() - kMargin, 7, 1);
-    gSubPageGfx.setTextDatum(TL_DATUM);
 }
 
-void drawPageFooter(const char* text, const bool backSelected = false)
+void drawPageFooter(const char* text, const bool backSelected = false, const bool showBack = true)
 {
     const int16_t y = gSubPageGfx.height() - kFooterH;
     gSubPageGfx.fillRect(0, y, gSubPageGfx.width(), kFooterH, TFT_DARKGREY);
     gSubPageGfx.setTextDatum(TL_DATUM);
     gSubPageGfx.setTextColor(TFT_WHITE, TFT_DARKGREY);
     gSubPageGfx.drawString(text, kMargin, y + 4, 1);
-    drawBackButton(backSelected);
+    if (showBack) {
+        drawBackButton(backSelected);
+    }
 }
 
 void drawCard(const int16_t x, const int16_t y, const int16_t w, const int16_t h,
@@ -819,7 +831,6 @@ void handleIdlePowerState()
 }
 
 #include "main_menu_ui.h"
-#include "page_startup.h"
 
 template <typename Canvas>
 void drawMenuAlert(Canvas& gfx)
@@ -865,18 +876,6 @@ void renderMenu()
 
     g.menuDirty = false;
     gMainMenuLastDrawMs = now;
-}
-
-void enterMainMenu()
-{
-    page_startup::deinit();
-    g.startupVisible = false;
-    g.menuDirty = true;
-    g.encLast = g.encRaw;
-    g.encActivitySnapshot = g.encRaw;
-    noteUserActivity();
-    initMainMenuCanvas();
-    renderMenu();
 }
 
 bool probeOptionalSubPage(const PageId id)
@@ -937,14 +936,10 @@ void enterSubPage(const PageId id)
     }
 }
 
-void exitSubPage()
+void showPageMenu()
 {
-    const uint8_t idx = static_cast<uint8_t>(g.activePage) - 1;
-    if (idx < kPageCount) {
-        kPages[idx].deinit();
-    }
     gSubPageGfx.invalidate();
-    g.activePage = PageId::MainMenu;
+    g.activePage = PageId::HardwareTest;
     g.subPageExitRequested = false;
     g.menuDirty = true;
     g.encLast = g.encRaw;
@@ -953,14 +948,28 @@ void exitSubPage()
     renderMenu();
 }
 
+void enterHardwareTestMenu()
+{
+    g.menuCursor = 0;
+    clearMenuAlert();
+    showPageMenu();
+}
+
+void exitSubPage()
+{
+    const uint8_t idx = static_cast<uint8_t>(g.activePage) - 1;
+    if (idx < kPageCount) {
+        kPages[idx].deinit();
+    }
+    showPageMenu();
+}
+
 void enterSystemSleepNow()
 {
     Serial.println(F("[MAIN] Entering deep sleep. Wake with USER key."));
     g.systemSleepRequested = false;
 
-    if (g.startupVisible) {
-        page_startup::deinit();
-    } else if (g.activePage != PageId::MainMenu) {
+    if (g.activePage != PageId::HardwareTest) {
         const uint8_t idx = static_cast<uint8_t>(g.activePage) - 1;
         if (idx < kPageCount) {
             kPages[idx].deinit();
@@ -1052,9 +1061,8 @@ void setup()
     noteUserActivity();
     g.encLast = g.encRaw;
     g.encActivitySnapshot = g.encRaw;
-    g.startupVisible = true;
-    page_startup::init();
-    page_startup::render();
+    page_thermostat::init();
+    page_thermostat::render();
 }
 
 void loop()
@@ -1063,27 +1071,10 @@ void loop()
     pollButton(g.usrBtn);
     trackUserActivity();
     page_thermostat::tick();
+    page_ws2812::tick();
     page_wifi::tick();
 
-    if (g.startupVisible) {
-        page_startup::update();
-        if (page_startup::shouldEnterMainMenu()) {
-            enterMainMenu();
-            return;
-        }
-        page_startup::render();
-
-        handleIdlePowerState();
-        if (g.systemSleepRequested) {
-            enterSystemSleepNow();
-            return;
-        }
-
-        delay(5);
-        return;
-    }
-
-    if (g.activePage == PageId::MainMenu) {
+    if (g.activePage == PageId::HardwareTest) {
         if (g.menuAlertVisible && !isMenuAlertActive()) {
             clearMenuAlert();
         }
@@ -1093,9 +1084,9 @@ void loop()
         if (delta != 0) {
             g.encLast += delta * 2;
             int32_t c = static_cast<int32_t>(g.menuCursor) + delta;
-            c %= static_cast<int32_t>(kPageCount);
+            c %= static_cast<int32_t>(kHardwareTestCount);
             if (c < 0) {
-                c += kPageCount;
+                c += kHardwareTestCount;
             }
             g.menuCursor = static_cast<int8_t>(c);
             g.menuDirty = true;
@@ -1103,7 +1094,7 @@ void loop()
 
         if (g.encBtn.event) {
             g.encBtn.event = false;
-            const PageId target = static_cast<PageId>(g.menuCursor + 1);
+            const PageId target = static_cast<PageId>(selectedMenuIndex() + kHardwareTestFirstIndex + 1);
             if (probeOptionalSubPage(target)) {
                 enterSubPage(target);
                 return;
@@ -1112,8 +1103,11 @@ void loop()
 
         if (g.usrBtn.event) {
             g.usrBtn.event = false;
-            g.menuCursor = (g.menuCursor + 1) % kPageCount;
-            g.menuDirty = true;
+            g.activePage = PageId::Thermostat;
+            clearMenuAlert();
+            releaseMainMenuCanvas();
+            page_thermostat::resumeSettings();
+            return;
         }
 
         if (g.menuDirty) {
@@ -1127,7 +1121,9 @@ void loop()
                 exitSubPage();
                 return;
             }
-            kPages[idx].render();
+            if (g.activePage != PageId::HardwareTest) {
+                kPages[idx].render();
+            }
         }
     }
 

@@ -35,7 +35,7 @@ pio device monitor --port /dev/ttyACM0 --baud 115200
 
 ## Use the thermostat
 
-1. Open **Thermostat** from the factory main menu to see the current temperature and relative humidity. The current reading is orange while the thermostat calls for heat and light blue otherwise.
+1. The device opens directly to **Thermostat**, showing current temperature and relative humidity. The current reading is orange while the thermostat calls for heat and light blue otherwise.
 2. Turn the dial to show the green target temperature. Keep turning to adjust the target in **0.5 °C** steps. The display returns to the current temperature after **five seconds** without dial input.
 3. Press the center of the dial (**BOOT**) to open settings. Use **USER** to go back. Settings include the RF address, maximum duty-cycle setting, and **Radio TX** toggle.
 
@@ -45,7 +45,7 @@ The target defaults to **20 °C**. The thermostat requests heat at **0.5 °C bel
 
 ## Radio behavior
 
-Temperature sampling starts at boot and continues in the background while the device is awake. Radio TX is disabled by default. The firmware saves the enabled or disabled setting and, if enabled, resumes sending at **868.286 MHz** after the first valid sensor reading. It sends on demand changes and refreshes the current request every **10 minutes**, including while you browse the main menu. Disabling TX initiates an OFF request if heat may have been requested. The display reports the requested state. It has no feedback from the boiler confirming that the boiler fired.
+Temperature sampling starts at boot and continues in the background while the device is awake. Radio TX is disabled by default. The firmware saves the enabled or disabled setting and, if enabled, resumes sending at **868.286 MHz** after the first valid sensor reading. It sends on demand changes and refreshes the current request every **10 minutes**, including while you browse Hardware test. Disabling TX initiates an OFF request if heat may have been requested. The display reports the requested state. It has no feedback from the boiler confirming that the boiler fired.
 
 With Radio TX enabled, the first request after reboot is **OFF**. Before transmitting **ON**, the firmware saves the receiver address so that it can send **OFF** to the same address after a reset, even if Radio TX was disabled while an OFF request was pending. A sensor fault or stale reading gives OFF priority over new heat requests. Failed safety OFF attempts retry after five seconds, subject to the airtime budget. A 20-second loop watchdog reboots the LilyGO if the control loop stalls.
 
@@ -70,7 +70,7 @@ If the budget is full, the thermostat holds only the latest requested heat state
 
 ## Wi-Fi
 
-Open **Thermostat**, press the dial for **Thermostat Settings**, and select **WiFi settings** to see the current connection status, network, IP address, and signal strength. Choose **Connect to network** to scan and open **Select Network**. Turn the dial to highlight your network and press it to select. For a secured network, turn the dial to cycle through spaces, lowercase and uppercase letters, digits, and symbols. Press **BOOT** to move forward or **USER** to move back. **USER** on the first character returns to the network list. The screen shows the password with the current character underlined. Hold **BOOT** for two seconds to finish. Spaces at the end are trimmed. Open networks go straight to the profile picker. Select one of the two slots and press the dial to save it in ESP32 Preferences.
+From the thermostat, press the dial for **Thermostat Settings** and select **WiFi settings** to see the current connection status, network, IP address, and signal strength. Choose **Connect to network** to scan and open **Select Network**. Turn the dial to highlight your network and press it to select. For a secured network, turn the dial to cycle through spaces, lowercase and uppercase letters, digits, and symbols. Press **BOOT** to move forward or **USER** to move back. **USER** on the first character returns to the network list. The screen shows the password with the current character underlined. Hold **BOOT** for two seconds to finish. Spaces at the end are trimmed. Open networks go straight to the profile picker. Select one of the two slots and press the dial to save it in ESP32 Preferences.
 
 Use **Forget profile** to remove a saved network, or **Enable/disable profile** to control whether the firmware uses it for automatic connections. Disabling a profile keeps its credentials.
 

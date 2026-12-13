@@ -35,7 +35,6 @@ struct MainMenuInsight {
 };
 
 static constexpr MainMenuInsight kMainMenuInsights[] = {
-    {"Room temperature", "Target and setup"},
     {"Gauge and PMU",   "Charge and USB"},
     {"SPI and RF path", "Packet and RSSI"},
     {"IR TX and RX",    "Preset carrier"},
@@ -48,8 +47,10 @@ static constexpr MainMenuInsight kMainMenuInsights[] = {
     {"Pixels and demo", "Colors and motion"},
     {"Rotation sleep",  "Info and timer"},
 };
-static_assert(sizeof(kMainMenuInsights) / sizeof(kMainMenuInsights[0]) == kPageCount,
-              "Each main menu page needs a preview");
+constexpr uint8_t kHardwareTestFirstIndex = static_cast<uint8_t>(PageId::Battery) - 1;
+constexpr uint8_t kHardwareTestCount = kPageCount - kHardwareTestFirstIndex;
+static_assert(sizeof(kMainMenuInsights) / sizeof(kMainMenuInsights[0]) == kHardwareTestCount,
+              "Each hardware test needs a preview");
 
 uint8_t selectedMenuIndex()
 {
@@ -57,8 +58,8 @@ uint8_t selectedMenuIndex()
     if (idx < 0) {
         idx = 0;
     }
-    if (idx >= static_cast<int32_t>(kPageCount)) {
-        idx = static_cast<int32_t>(kPageCount) - 1;
+    if (idx >= static_cast<int32_t>(kHardwareTestCount)) {
+        idx = static_cast<int32_t>(kHardwareTestCount) - 1;
     }
     return static_cast<uint8_t>(idx);
 }
@@ -73,7 +74,7 @@ String clipMenuText(const String& text, const uint8_t maxChars)
 
 uint8_t menuPageStart()
 {
-    if (kPageCount <= kMenuPageSize) {
+    if (kHardwareTestCount <= kMenuPageSize) {
         return 0;
     }
     return static_cast<uint8_t>((selectedMenuIndex() / kMenuPageSize) * kMenuPageSize);
@@ -82,7 +83,7 @@ uint8_t menuPageStart()
 uint8_t menuVisibleCount()
 {
     const uint8_t start = menuPageStart();
-    return min<uint8_t>(kMenuPageSize, kPageCount - start);
+    return min<uint8_t>(kMenuPageSize, kHardwareTestCount - start);
 }
 
 uint8_t menuPageNumber()
@@ -92,7 +93,7 @@ uint8_t menuPageNumber()
 
 uint8_t menuPageCount()
 {
-    return static_cast<uint8_t>((kPageCount + kMenuPageSize - 1) / kMenuPageSize);
+    return static_cast<uint8_t>((kHardwareTestCount + kMenuPageSize - 1) / kMenuPageSize);
 }
 
 template <typename Canvas>
@@ -112,7 +113,7 @@ void drawMenuHeader(Canvas& gfx)
 
     gfx.setTextDatum(TL_DATUM);
     gfx.setTextColor(kMenuText, kMenuPanel);
-    gfx.drawString("Factory Test", 8, 4, 2);
+    gfx.drawString("Hardware test", 8, 4, 2);
     gfx.setTextColor(kMenuSubText, kMenuPanel);
     if (menuPageCount() > 1) {
         gfx.drawString(String("Page ") + menuPageNumber() + "/" + menuPageCount(), 108, 6, 1);
@@ -123,7 +124,7 @@ void drawMenuHeader(Canvas& gfx)
     char pageBuf[12];
     snprintf(pageBuf, sizeof(pageBuf), "%02u/%02u",
              static_cast<unsigned>(idx + 1),
-             static_cast<unsigned>(kPageCount));
+             static_cast<unsigned>(kHardwareTestCount));
     gfx.setTextColor(kMenuAccent, kMenuPanel);
     gfx.drawRightString(pageBuf, W - 8, 6, 1);
 }
@@ -156,20 +157,20 @@ void drawMenuList(Canvas& gfx)
         gfx.drawString(num, kMenuRowX + 8, y + 1, 1);
 
         gfx.setTextColor(kMenuText, rowBg);
-        gfx.drawString(kPages[i].label, kMenuRowX + 28, y + 1, 1);
+        gfx.drawString(kPages[i + kHardwareTestFirstIndex].label, kMenuRowX + 28, y + 1, 1);
     }
 }
 
 template <typename Canvas>
 void drawMenuDetail(Canvas& gfx)
 {
-    const uint8_t idx = selectedMenuIndex();
-    const MainMenuInsight& info = kMainMenuInsights[idx];
+    const uint8_t idx = selectedMenuIndex() + kHardwareTestFirstIndex;
+    const MainMenuInsight& info = kMainMenuInsights[selectedMenuIndex()];
     String line1 = info.line1;
     String line2 = info.line2;
     uint16_t line1Color = kMenuSubText;
     uint16_t line2Color = kMenuSubText;
-    if (idx == 0) {
+    if (idx + 1 == static_cast<uint8_t>(PageId::Battery)) {
         line1 = page_battery::menuPreviewLine1();
         line2 = page_battery::menuPreviewLine2();
         line1Color = page_battery::menuPreviewLine1Color();
@@ -217,7 +218,7 @@ void drawMenuFooter(Canvas& gfx)
     gfx.setTextColor(kMenuSubText, kMenuFooter);
     gfx.drawString("ENC scroll", 8, kMenuFooterY + 5, 1);
     gfx.drawCentreString("BOOT open", W / 2, kMenuFooterY + 5, 1);
-    gfx.drawRightString("USER next", W - 8, kMenuFooterY + 5, 1);
+    gfx.drawRightString("USER back", W - 8, kMenuFooterY + 5, 1);
 }
 
 template <typename Canvas>

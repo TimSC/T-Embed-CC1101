@@ -102,10 +102,6 @@ void drawHeader(Canvas& gfx)
     gfx.setTextDatum(TL_DATUM);
     gfx.setTextColor(TFT_WHITE, TFT_NAVY);
     gfx.drawString("Bluetooth BLE", kMargin, 5, 2);
-    gfx.setTextDatum(TR_DATUM);
-    gfx.setTextColor(TFT_CYAN, TFT_NAVY);
-    gfx.drawString("Factory", gfx.width() - kMargin, 7, 1);
-    gfx.setTextDatum(TL_DATUM);
 }
 
 template <typename Canvas>

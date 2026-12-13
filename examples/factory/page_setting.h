@@ -161,7 +161,7 @@ void render()
     board_prepare_display();
     gSubPageGfx.beginFrame();
     tft.fillScreen(kUiBg);
-    drawPageHeader("Settings", TFT_CYAN);
+    drawPageHeader("Settings");
     drawPageFooter("ENC=select  BOOT=action", focus == Focus::Back);
     drawMenuItem(Focus::Info, 34);
     drawMenuItem(Focus::Rotation, 58);

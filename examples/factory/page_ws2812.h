@@ -47,6 +47,10 @@ constexpr PatternDef kPatterns[] = {
 constexpr uint8_t kPatternCount = sizeof(kPatterns) / sizeof(kPatterns[0]);
 
 Adafruit_NeoPixel strip(WS2812_NUM_LEDS, WS2812_DATA_PIN, NEO_GRB + NEO_KHZ800);
+constexpr uint32_t kHeatFlashMs = 2000;
+constexpr uint8_t kHeatFlashBrightness = (255 * 9 + 50) / 100;
+bool heatFlashActive = false;
+uint32_t heatFlashStartedMs = 0;
 
 bool screenDirty = true;
 bool ledDirty = true;
@@ -97,6 +101,9 @@ uint16_t pixelTo565(const uint32_t color)
 
 void renderCurrentPattern()
 {
+    if (heatFlashActive) {
+        return;
+    }
     strip.setBrightness(currentBrightness());
     strip.clear();
 
@@ -267,6 +274,37 @@ void redrawAll()
 }
 }  // namespace
 
+void flashHeatSignal(const bool on)
+{
+    if (!heatFlashActive) {
+        strip.begin();
+    }
+    strip.setBrightness(kHeatFlashBrightness);
+    strip.fill(on ? strip.Color(255, 0, 0) : strip.Color(0, 0, 255));
+    strip.show();
+    heatFlashStartedMs = millis();
+    heatFlashActive = true;
+}
+
+bool heatSignalFlashing()
+{
+    return heatFlashActive;
+}
+
+void tick()
+{
+    if (!heatFlashActive || millis() - heatFlashStartedMs < kHeatFlashMs) {
+        return;
+    }
+    heatFlashActive = false;
+    if (g.activePage == PageId::WS2812) {
+        renderCurrentPattern();
+    } else {
+        strip.clear();
+        strip.show();
+    }
+}
+
 void init()
 {
     screenDirty = true;
@@ -280,9 +318,9 @@ void init()
     lastDrawMs = 0;
     encSnapshot = g.encRaw;
 
-    strip.begin();
-    strip.clear();
-    strip.show();
+    if (!heatFlashActive) {
+        strip.begin();
+    }
     renderCurrentPattern();
 }
 
@@ -326,8 +364,10 @@ void render()
 
 void deinit()
 {
-    strip.clear();
-    strip.show();
+    if (!heatFlashActive) {
+        strip.clear();
+        strip.show();
+    }
 }
 
 }  // namespace page_ws2812

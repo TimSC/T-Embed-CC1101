@@ -372,7 +372,7 @@ String formatCapacityTriplet(const BatteryMetrics& sample)
 
 void drawHeader()
 {
-    drawPageHeader("Battery Charge/Discharge Test", TFT_GREEN);
+    drawPageHeader("Battery Charge/Discharge Test");
 }
 
 void clearField(const int16_t x, const int16_t y, const int16_t w, const int16_t h)

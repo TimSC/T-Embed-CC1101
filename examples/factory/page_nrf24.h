@@ -206,10 +206,6 @@ void drawHeader()
     tft.fillRect(0, 0, tft.width(), kHeaderHeight, TFT_NAVY);
     tft.setTextColor(TFT_WHITE, TFT_NAVY);
     tft.drawString("nRF24 Send / Recv", kMargin, 6, 2);
-    tft.setTextDatum(TR_DATUM);
-    tft.setTextColor(TFT_CYAN, TFT_NAVY);
-    tft.drawString("Factory", tft.width() - kMargin, 7, 1);
-    tft.setTextDatum(TL_DATUM);
 }
 
 void drawFooter()

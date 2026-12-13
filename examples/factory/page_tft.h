@@ -52,10 +52,6 @@ void drawHeader(Canvas& gfx)
     gfx.setTextDatum(TL_DATUM);
     gfx.setTextColor(TFT_WHITE, TFT_NAVY);
     gfx.drawString("TFT Display", kMargin, 5, 2);
-    gfx.setTextDatum(TR_DATUM);
-    gfx.setTextColor(TFT_YELLOW, TFT_NAVY);
-    gfx.drawString("Factory", gfx.width() - kMargin, 7, 1);
-    gfx.setTextDatum(TL_DATUM);
 }
 
 template <typename Canvas>

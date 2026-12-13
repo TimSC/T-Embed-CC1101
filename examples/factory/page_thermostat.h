@@ -199,6 +199,9 @@ void serviceRadio()
     lastRequestOn = requestOn;
     lastRequestMs = now;
     const bool sent = result == page_cc1101::TxResult::Sent;
+    if (sent) {
+        page_ws2812::flashHeatSignal(requestOn);
+    }
     radioDetected = result != page_cc1101::TxResult::RadioUnavailable;
     lastSend = sent ? SendResult::Sent : SendResult::Failed;
     if (requestOn) {
@@ -383,7 +386,11 @@ void update()
 
     if (view == View::Current || view == View::Target) {
         if (back) {
-            requestExitSubPage();
+            if (view == View::Target) {
+                target = activeTarget;
+                view = View::Current;
+                dirty = true;
+            }
             return;
         }
         if (press) {
@@ -425,7 +432,7 @@ void update()
         return;
     }
 
-    const uint8_t backRow = view == View::Settings ? 6 : view == View::Screen ? 2 :
+    const uint8_t backRow = view == View::Settings ? 7 : view == View::Screen ? 2 :
         view == View::DutyCycle ? kDutyCycleCount : kJumperCount;
     if (delta != 0) {
         const int32_t count = backRow + 1;
@@ -472,6 +479,8 @@ void update()
         } else if (cursor == 5) {
             view = View::Screen;
             cursor = 0;
+        } else if (cursor == 6) {
+            enterHardwareTestMenu();
         } else if (radioInUse()) {
             (void)stopRadio();
         } else {
@@ -506,7 +515,7 @@ void render()
         const bool showSensorError = !editing && sampleError != nullptr;
         const uint16_t currentColor = heatRequested || showSensorError ? TFT_ORANGE : TFT_CYAN;
         const uint16_t temperatureColor = editing ? TFT_GREEN : currentColor;
-        drawPageHeader("Thermostat", temperatureColor);
+        drawPageHeader("Thermostat");
         gSubPageGfx.setTextColor(temperatureColor, kUiBg);
         gSubPageGfx.drawCentreString(editing ? "Target temperature" : "Room temperature", center, 37, 2);
         char value[24];
@@ -540,27 +549,29 @@ void render()
             gSubPageGfx.setTextColor(txNotice.color, kUiBg);
             gSubPageGfx.drawCentreString(txNotice.text, center, 134, 1);
         }
-        drawPageFooter("TURN=target  PRESS=settings  USER=back");
+        drawPageFooter(editing ? "TURN=target  PRESS=settings  USER=back" : "TURN=target  PRESS=settings",
+                       false, editing);
     } else if (view == View::Settings) {
-        drawPageHeader("Thermostat Settings", TFT_CYAN);
+        drawPageHeader("Thermostat Settings");
         char label[40];
         snprintf(label, sizeof(label), "Max duty cycle  %s", kDutyCycleLabels[dutyCycle]);
-        drawRow("Channel (RF address)", 0, 27, 17);
-        drawRow(label, 1, 46, 17);
+        drawRow("Channel (RF address)", 0, 26, 15);
+        drawRow(label, 1, 42, 15);
         const char* radioLabel = radioEnabled
             ? (lastSend == SendResult::NotAttempted && sampleError != nullptr ? "Radio TX  Waiting for sensor" : "Radio TX  Enabled")
             : (mayHaveRequestedHeat ? "Radio TX  Stopping" : "Radio TX  Disabled");
-        drawRow(radioLabel, 2, 65, 17);
-        drawRow("WiFi settings", 3, 84, 17);
-        drawRow("MQTT settings", 4, 103, 17);
-        drawRow("Screen", 5, 122, 17);
+        drawRow(radioLabel, 2, 58, 15);
+        drawRow("WiFi settings", 3, 74, 15);
+        drawRow("MQTT settings", 4, 90, 15);
+        drawRow("Screen", 5, 106, 15);
+        drawRow("Hardware test", 6, 122, 15);
         if (radioMessage != nullptr) {
             gSubPageGfx.setTextColor(TFT_ORANGE, kUiBg);
             gSubPageGfx.drawString(radioMessage, 10, 142, 1);
         }
-        drawPageFooter("TURN=select  PRESS=action  USER=back", cursor == 6);
+        drawPageFooter("TURN=select  PRESS=action  USER=back", cursor == 7);
     } else if (view == View::Screen) {
-        drawPageHeader("Screen", TFT_CYAN);
+        drawPageHeader("Screen");
         const String delayLabel = String("Dim after: ") + autoDimTimeoutLabel();
         const unsigned level = kDimLevels[gSettings.dimLevel];
         const String levelLabel = String("Dim brightness: ") + ((100U * level + kBacklightFull / 2) / kBacklightFull) + "%";
@@ -572,7 +583,7 @@ void render()
     } else if (view == View::Mqtt) {
         mqtt_settings_ui::draw();
     } else if (view == View::Address) {
-        drawPageHeader("Channel / RF Address", TFT_CYAN);
+        drawPageHeader("Channel / RF Address");
         for (uint8_t i = 0; i < kJumperCount; ++i) {
             char label[28];
             snprintf(label, sizeof(label), "Jumper %u   %s", static_cast<unsigned>(i + 1),
@@ -581,7 +592,7 @@ void render()
         }
         drawPageFooter("TURN=select  PRESS=toggle  USER=back", cursor == kJumperCount);
     } else {
-        drawPageHeader("Max Duty Cycle", TFT_CYAN);
+        drawPageHeader("Max Duty Cycle");
         for (uint8_t i = 0; i < kDutyCycleCount; ++i) {
             char label[24];
             snprintf(label, sizeof(label), "%s%s", kDutyCycleLabels[i], i == dutyCycle ? " (selected)" : "");
@@ -595,6 +606,12 @@ void render()
     board_spi_deselect_all();
     gSubPageGfx.endFrame();
     dirty = false;
+}
+
+void resumeSettings()
+{
+    encSnapshot = g.encRaw;
+    dirty = true;
 }
 
 void deinit()
