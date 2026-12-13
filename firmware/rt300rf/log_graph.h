@@ -108,7 +108,7 @@ bool tick()
     return true;
 }
 
-void draw()
+void draw(float (*displayTemperature)(float), const char* temperatureUnit)
 {
     const int16_t height = gSubPageGfx.height();
     const int16_t top = kHeaderH;
@@ -125,9 +125,11 @@ void draw()
     }
 
     char label[18];
-    snprintf(label, sizeof(label), "%.1f%s", maximum, humidity ? "%" : " C");
+    snprintf(label, sizeof(label), "%.1f%s%s", humidity ? maximum : displayTemperature(maximum),
+             humidity ? "" : " ", humidity ? "%" : temperatureUnit);
     gSubPageGfx.drawString(label, kMargin, 7, 1);
-    snprintf(label, sizeof(label), "%.1f%s", minimum, humidity ? "%" : " C");
+    snprintf(label, sizeof(label), "%.1f%s%s", humidity ? minimum : displayTemperature(minimum),
+             humidity ? "" : " ", humidity ? "%" : temperatureUnit);
     gSubPageGfx.setTextColor(TFT_WHITE, TFT_DARKGREY);
     gSubPageGfx.drawString(label, kMargin, height - kFooterH + 4, 1);
 

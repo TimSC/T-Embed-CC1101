@@ -8,13 +8,32 @@
 
 namespace page_thermostat {
 namespace {
-enum class View : uint8_t { Current, Settings, Address, DutyCycle, Wifi, Mqtt, Screen, Time, Timed, TimedWindow, Log };
+enum class View : uint8_t { Current, Settings, Address, DutyCycle, Wifi, Mqtt, Screen, Units, Time, Timed, TimedWindow, TimedDays, Log };
 enum class SendResult : uint8_t { NotAttempted, Sent, Failed };
 enum class PendingTx : uint8_t { None, On, Off };
 enum SettingsRow : uint8_t {
-    kWifiRow, kMqttRow, kRadioRow, kAddressRow, kDutyRow, kScreenRow, kTimeRow, kHardwareRow,
+    kWifiRow, kMqttRow, kRadioRow, kAddressRow, kDutyRow, kScreenRow, kUnitsRow, kTimeRow, kHardwareRow,
     kTimedRow, kTemperatureLogRow, kHumidityLogRow, kBackRow,
 };
+
+enum TemperatureUnit : uint8_t { kCelsius, kFahrenheit, kKelvin, kUnitCount };
+constexpr const char* kUnitNames[kUnitCount] = {"Celsius (C)", "Fahrenheit (F)", "Kelvin (K)"};
+constexpr const char* kUnitSymbols[kUnitCount] = {"C", "F", "K"};
+constexpr char kUnitKey[] = "thermoUnits";
+uint8_t temperatureUnit = kCelsius;
+uint8_t savedTemperatureUnit = kCelsius;
+
+float displayTemperature(const float celsius)
+{
+    switch (temperatureUnit) {
+        case kFahrenheit:
+            return celsius * 1.8f + 32.0f;
+        case kKelvin:
+            return celsius + 273.15f;
+        default:
+            return celsius;
+    }
+}
 
 constexpr uint16_t kDefaultTarget = 200;
 constexpr uint16_t kMinTarget = 50;
@@ -98,8 +117,16 @@ constexpr uint8_t kTimedWindowCount = sizeof(kTimedKeys) / sizeof(kTimedKeys[0])
 constexpr uint16_t kTimedMin[] = {0, 0, 0, 0, 0, kMinTarget};
 constexpr uint16_t kTimedMax[] = {1, 23, 59, 23, 59, kMaxTarget};
 constexpr const char* kTimedLabels[] = {"Enabled", "Start hour", "Start minute", "End hour", "End minute", "Target"};
+constexpr uint8_t kTimedDaysRow = kTimedFieldCount;
+constexpr uint8_t kTimedSaveRow = kTimedDaysRow + 1;
+constexpr uint8_t kTimedBackRow = kTimedSaveRow + 1;
+constexpr const char* kTimedDayLabels[] = {"Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"};
+constexpr uint8_t kWeekdayCount = sizeof(kTimedDayLabels) / sizeof(kTimedDayLabels[0]);
+constexpr uint16_t kAllWeekdays = (1U << kWeekdayCount) - 1;
+
 struct TimedWindow {
     uint16_t fields[kTimedFieldCount] = {0, 0, 0, 0, 0, kDefaultTarget};
+    uint16_t weekdays = kAllWeekdays;
 };
 
 TimedWindow timedWindows[kTimedWindowCount];
@@ -280,6 +307,9 @@ void saveSettings()
     if (!gPrefsReady) {
         return;
     }
+    if (temperatureUnit != savedTemperatureUnit && gPrefs.putUChar(kUnitKey, temperatureUnit) != 0) {
+        savedTemperatureUnit = temperatureUnit;
+    }
     if (generalTarget != savedTarget && gPrefs.putUShort("thermoTarget", generalTarget) != 0) {
         savedTarget = generalTarget;
     }
@@ -299,10 +329,15 @@ uint8_t matchingTimedWindow()
     const time_t now = time_sync::unixTime();
     static time_t lastTime = 0;
     static int minute = -1;
+    static int weekday = 0;
     if (now != lastTime) {
         lastTime = now;
         struct tm local{};
-        minute = now != 0 && localtime_r(&now, &local) ? local.tm_hour * 60 + local.tm_min : -1;
+        minute = -1;
+        if (now != 0 && localtime_r(&now, &local)) {
+            minute = local.tm_hour * 60 + local.tm_min;
+            weekday = (local.tm_wday + 6) % kWeekdayCount;  // Monday is bit zero.
+        }
     }
     if (minute < 0) {
         return kNoTimedWindow;
@@ -313,7 +348,10 @@ uint8_t matchingTimedWindow()
         const int end = fields[kEndHour] * 60 + fields[kEndMinute];
         const bool inWindow = start <= end ? minute >= start && minute < end
                                           : minute >= start || minute < end;
-        if (fields[kTimedEnabled] && inWindow) {
+        // The early-morning part of an overnight window belongs to its start day.
+        const int startDay = start > end && minute < end ? (weekday + 6) % kWeekdayCount : weekday;
+        const bool dayEnabled = (timedWindows[i].weekdays & (1U << startDay)) != 0;
+        if (fields[kTimedEnabled] && inWindow && dayEnabled) {
             return i;
         }
     }
@@ -340,7 +378,8 @@ void storeTarget(const uint16_t value)
     if (!saveTimedWindow(activeTimedWindow, window)) {
         Serial.println(F("[Thermostat] Could not save timed target."));
     }
-    if (view == View::TimedWindow && timedWindowIndex == activeTimedWindow && !timedTargetEdited) {
+    if ((view == View::TimedWindow || view == View::TimedDays) &&
+        timedWindowIndex == activeTimedWindow && !timedTargetEdited) {
         if (editingTimedField && cursor == kTimedTarget) {
             timedFieldBeforeEdit = value;
         } else {
@@ -401,11 +440,16 @@ void drawRow(const char* label, const uint8_t index, const int16_t y, const int1
 void updateTimedMenu(const int32_t delta, const bool press, const bool back)
 {
     if (editingTimedField) {
-        const uint16_t step = cursor == kTimedTarget ? kTargetStep : 1;
         if (delta != 0) {
             auto& value = timedDraft.fields[cursor];
-            value = constrain(value + constrain(delta, -60, 60) * step,
-                              kTimedMin[cursor], kTimedMax[cursor]);
+            if (cursor >= kStartHour && cursor <= kEndMinute) {
+                const int32_t count = kTimedMax[cursor] + 1;
+                value = (value + delta % count + count) % count;
+            } else {
+                const uint16_t step = cursor == kTimedTarget ? kTargetStep : 1;
+                value = constrain(value + constrain(delta, -60, 60) * step,
+                                  kTimedMin[cursor], kTimedMax[cursor]);
+            }
             dirty = true;
         }
         if (press || back) {
@@ -421,7 +465,8 @@ void updateTimedMenu(const int32_t delta, const bool press, const bool back)
         return;
     }
 
-    const uint8_t backRow = view == View::Timed ? kTimedWindowCount : kTimedFieldCount + 1;
+    const uint8_t backRow = view == View::Timed ? kTimedWindowCount :
+                            view == View::TimedDays ? kWeekdayCount : kTimedBackRow;
     if (delta != 0) {
         const int32_t count = backRow + 1;
         cursor = (cursor + delta % count + count) % count;
@@ -431,6 +476,9 @@ void updateTimedMenu(const int32_t delta, const bool press, const bool back)
         if (view == View::Timed) {
             view = View::Settings;
             cursor = kTimedRow;
+        } else if (view == View::TimedDays) {
+            view = View::TimedWindow;
+            cursor = kTimedDaysRow;
         } else {
             view = View::Timed;
             cursor = timedWindowIndex;
@@ -444,7 +492,12 @@ void updateTimedMenu(const int32_t delta, const bool press, const bool back)
             timedSaveFailed = false;
             cursor = 0;
             view = View::TimedWindow;
-        } else if (cursor == kTimedFieldCount) {
+        } else if (view == View::TimedDays) {
+            timedDraft.weekdays ^= 1U << cursor;
+        } else if (cursor == kTimedDaysRow) {
+            view = View::TimedDays;
+            cursor = 0;
+        } else if (cursor == kTimedSaveRow) {
             timedSaveFailed = !saveTimedWindow(timedWindowIndex, timedDraft);
             if (!timedSaveFailed) {
                 timedWindows[timedWindowIndex] = timedDraft;
@@ -474,6 +527,17 @@ void drawTimedMenu()
         return;
     }
 
+    if (view == View::TimedDays) {
+        drawPageHeader("Days of the Week");
+        for (uint8_t day = 0; day < kWeekdayCount; ++day) {
+            snprintf(label, sizeof(label), "%s: %s", kTimedDayLabels[day],
+                     (timedDraft.weekdays & (1U << day)) ? "Enabled" : "Disabled");
+            drawRow(label, day, 25 + day * 16, 14);
+        }
+        drawPageFooter("TURN=select  PRESS=toggle  USER=back", cursor == kWeekdayCount);
+        return;
+    }
+
     snprintf(label, sizeof(label), "Timed Window %u", static_cast<unsigned>(timedWindowIndex + 1));
     drawPageHeader(label);
     for (uint8_t field = 0; field < kTimedFieldCount; ++field) {
@@ -481,19 +545,21 @@ void drawTimedMenu()
         if (field == kTimedEnabled) {
             snprintf(label, sizeof(label), "Status: %s", value ? "Enabled" : "Disabled");
         } else if (field == kTimedTarget) {
-            snprintf(label, sizeof(label), "%s: %.1f C", kTimedLabels[field], value / 10.0);
+            snprintf(label, sizeof(label), "%s: %.1f %s", kTimedLabels[field],
+                     displayTemperature(value / 10.0f), kUnitSymbols[temperatureUnit]);
         } else {
             snprintf(label, sizeof(label), "%s: %02u", kTimedLabels[field], static_cast<unsigned>(value));
         }
-        drawRow(label, field, 25 + field * 16, 14);
+        drawRow(label, field, 25 + field * 14, 13);
     }
-    drawRow("Save", kTimedFieldCount, 25 + kTimedFieldCount * 16, 14);
+    drawRow("Days of the Week", kTimedDaysRow, 25 + kTimedDaysRow * 14, 13);
+    drawRow("Save", kTimedSaveRow, 25 + kTimedSaveRow * 14, 13);
     if (timedSaveFailed) {
         gSubPageGfx.setTextColor(TFT_ORANGE, kUiBg);
         gSubPageGfx.drawString("Could not save timed window", 10, 138, 1);
     }
     drawPageFooter(editingTimedField ? "TURN=adjust  PRESS=done  USER=cancel" : "TURN=select  PRESS=edit  USER=back",
-                   cursor == kTimedFieldCount + 1);
+                   cursor == kTimedBackRow);
 }
 
 void drawReading(const char* label, const float value, const bool valid,
@@ -544,11 +610,21 @@ void drawReadings(const int16_t width)
     const bool showSensorError = sampleError != nullptr;
     const uint16_t currentColor = heatRequested || showSensorError ? TFT_ORANGE : TFT_CYAN;
     drawPageHeader("Thermostat");
+    const time_t now = time_sync::unixTime();
+    struct tm local{};
+    char clock[6];
+    if (now != 0 && localtime_r(&now, &local) && strftime(clock, sizeof(clock), "%H:%M", &local) != 0) {
+        gSubPageGfx.drawRightString(clock, width - kMargin, 5, 2);
+    }
 
     const int16_t roomX = width / 6;
     const int16_t humidityX = width - roomX;
-    drawReading("Room (C)", roomC, !showSensorError, roomX, currentColor);
-    drawReading("Target (C)", target / 10.0f, true, center, TFT_GREEN);
+    char label[16];
+    const char* unit = kUnitSymbols[temperatureUnit];
+    snprintf(label, sizeof(label), "Room (%s)", unit);
+    drawReading(label, displayTemperature(roomC), !showSensorError, roomX, currentColor);
+    snprintf(label, sizeof(label), "Target (%s)", unit);
+    drawReading(label, displayTemperature(target / 10.0f), true, center, TFT_GREEN);
     drawReading("Humidity (% RH)", roomHumidityRh, !showSensorError, humidityX, currentColor);
     if (targetFocused) {
         gSubPageGfx.drawFastHLine(center - 27, 99, 54, TFT_GREEN);
@@ -590,6 +666,9 @@ void begin(const bool watchdogReady)
     savedDutyCycle = dutyCycle;
     page_cc1101::setMaxDutyCycle(dutyCycle);
     if (gPrefsReady) {
+        const uint8_t storedUnit = gPrefs.getUChar(kUnitKey, kCelsius);
+        temperatureUnit = storedUnit < kUnitCount ? storedUnit : static_cast<uint8_t>(kCelsius);
+        savedTemperatureUnit = temperatureUnit;
         target = constrain(gPrefs.getUShort("thermoTarget", kDefaultTarget), kMinTarget, kMaxTarget);
         openJumpers = gPrefs.getUChar("thermoAddr", kDefaultOpenJumpers) & ((1U << kJumperCount) - 1U);
         radioEnabled = gPrefs.getBool("thermoTx", false);
@@ -607,7 +686,11 @@ void begin(const bool watchdogReady)
                 continue;
             }
             TimedWindow storedWindow;
-            if (gPrefs.getBytes(key, &storedWindow, sizeof(storedWindow)) == sizeof(storedWindow)) {
+            const size_t length = gPrefs.getBytesLength(key);
+            // Older windows contain just the fields and inherit the all-days default.
+            if ((length == sizeof(storedWindow.fields) || length == sizeof(storedWindow)) &&
+                gPrefs.getBytes(key, &storedWindow, length) == length) {
+                timedWindows[i].weekdays = storedWindow.weekdays & kAllWeekdays;
                 for (uint8_t field = 0; field < kTimedFieldCount; ++field) {
                     timedWindows[i].fields[field] = constrain(storedWindow.fields[field],
                                                               kTimedMin[field], kTimedMax[field]);
@@ -710,7 +793,7 @@ void update()
     const bool press = takeEncoderButton();
     const bool back = takeUserButton();
 
-    if (view == View::Timed || view == View::TimedWindow) {
+    if (view == View::Timed || view == View::TimedWindow || view == View::TimedDays) {
         updateTimedMenu(delta, press, back);
         return;
     }
@@ -774,7 +857,7 @@ void update()
     }
 
     const uint8_t backRow = view == View::Settings ? kBackRow : view == View::Time ? kTimeBackRow : view == View::Screen ? 2 :
-        view == View::DutyCycle ? kDutyCycleCount : kJumperCount;
+        view == View::Units ? static_cast<uint8_t>(kUnitCount) : view == View::DutyCycle ? kDutyCycleCount : kJumperCount;
     if (delta != 0) {
         const int32_t count = backRow + 1;
         cursor = (cursor + delta % count + count) % count;
@@ -790,13 +873,18 @@ void update()
             view = View::Current;
         } else {
             cursor = view == View::Screen ? kScreenRow : view == View::Time ? kTimeRow :
-                view == View::DutyCycle ? kDutyRow : kAddressRow;
+                view == View::Units ? kUnitsRow : view == View::DutyCycle ? kDutyRow : kAddressRow;
             view = View::Settings;
         }
         dirty = true;
     } else if (press) {
         if (view == View::Screen) {
             cycleScreenSetting(cursor == 0);
+        } else if (view == View::Units) {
+            temperatureUnit = cursor;
+            saveSettings();
+            view = View::Settings;
+            cursor = kUnitsRow;
         } else if (view == View::Time) {
             timeMenuError = nullptr;
             if (cursor == kPrimaryNtpRow || cursor == kFallbackNtpRow) {
@@ -855,6 +943,10 @@ void update()
                     view = View::Screen;
                     cursor = 0;
                     break;
+                case kUnitsRow:
+                    view = View::Units;
+                    cursor = temperatureUnit;
+                    break;
                 case kTimeRow:
                     view = View::Time;
                     cursor = 0;
@@ -906,21 +998,31 @@ void render()
         const char* radioLabel = radioEnabled
             ? (lastSend == SendResult::NotAttempted && sampleError != nullptr ? "Radio TX  Waiting for sensor" : "Radio TX  Enabled")
             : (mayHaveRequestedHeat ? "Radio TX  Stopping" : "Radio TX  Disabled");
+        char unitsLabel[20];
+        snprintf(unitsLabel, sizeof(unitsLabel), "Units  %s", kUnitSymbols[temperatureUnit]);
         const char* const labels[kBackRow] = {"WiFi settings", "MQTT settings", radioLabel,
-                                "Channel (RF address)", label, "Screen", "Time", "Hardware test",
+                                "Channel (RF address)", label, "Screen", unitsLabel, "Time", "Hardware test",
                                 "Timed", "Temperature log", "Humidity log"};
         for (uint8_t row = 0; row < kBackRow; ++row) {
-            drawRow(labels[row], row, 23 + row * 11, 10);
+            drawRow(labels[row], row, 24 + row * 10, 9);
         }
         if (radioMessage != nullptr) {
             gSubPageGfx.setTextColor(TFT_ORANGE, kUiBg);
-            gSubPageGfx.drawString(radioMessage, 10, 142, 1);
+            gSubPageGfx.drawString(radioMessage, 10, 144, 1);
         }
         drawPageFooter("TURN=select  PRESS=action  USER=back", cursor == kBackRow);
-    } else if (view == View::Timed || view == View::TimedWindow) {
+    } else if (view == View::Timed || view == View::TimedWindow || view == View::TimedDays) {
         drawTimedMenu();
     } else if (view == View::Log) {
-        log_graph::draw();
+        log_graph::draw(displayTemperature, kUnitSymbols[temperatureUnit]);
+    } else if (view == View::Units) {
+        drawPageHeader("Temperature Units");
+        for (uint8_t i = 0; i < kUnitCount; ++i) {
+            char label[32];
+            snprintf(label, sizeof(label), "%s%s", kUnitNames[i], i == temperatureUnit ? " (selected)" : "");
+            drawRow(label, i, 30 + i * 25, 20);
+        }
+        drawPageFooter("TURN=select  PRESS=save  USER=back", cursor == kUnitCount);
     } else if (view == View::Screen) {
         drawPageHeader("Screen");
         const String delayLabel = String("Dim after: ") + autoDimTimeoutLabel();
