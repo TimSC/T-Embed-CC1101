@@ -111,21 +111,25 @@ bool tick()
 void draw()
 {
     const int16_t height = gSubPageGfx.height();
-    const int16_t top = height / 10;
-    const int16_t bottom = height - top - 1;
+    const int16_t top = kHeaderH;
+    const int16_t bottom = height - kFooterH - 1;
+    drawPageHeader("");
+    drawPageFooter("", false, false);
     gSubPageGfx.setTextDatum(TL_DATUM);
-    gSubPageGfx.setTextColor(TFT_WHITE, kUiBg);
-    gSubPageGfx.drawCentreString(kDurations[range].label, width / 2, 1, 2);
+    gSubPageGfx.setTextColor(TFT_WHITE, TFT_NAVY);
+    gSubPageGfx.drawCentreString(kDurations[range].label, width / 2, 5, 2);
     if (loading || !hasData) {
+        gSubPageGfx.setTextColor(TFT_WHITE, kUiBg);
         gSubPageGfx.drawCentreString(loading ? "Loading..." : "No readings", width / 2, height / 2, 2);
         return;
     }
 
     char label[18];
     snprintf(label, sizeof(label), "%.1f%s", maximum, humidity ? "%" : " C");
-    gSubPageGfx.drawString(label, 3, 3, 1);
+    gSubPageGfx.drawString(label, kMargin, 7, 1);
     snprintf(label, sizeof(label), "%.1f%s", minimum, humidity ? "%" : " C");
-    gSubPageGfx.drawString(label, 3, height - 10, 1);
+    gSubPageGfx.setTextColor(TFT_WHITE, TFT_DARKGREY);
+    gSubPageGfx.drawString(label, kMargin, height - kFooterH + 4, 1);
 
     const uint16_t color = humidity ? TFT_CYAN : TFT_ORANGE;
     const float span = maximum - minimum;
