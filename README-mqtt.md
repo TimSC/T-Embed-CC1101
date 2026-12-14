@@ -10,7 +10,7 @@ USB setup is still available while the MQTT settings list is open. Type `mqtt se
 
 1. Configure a TLS listener on Mosquitto. Keep the broker login and use a server certificate whose hostname matches the address you will enter on the LilyGO.
 2. In **MQTT Settings**, set **Broker** to that hostname. Omit the port to use the SSL default of **8883**, or enter the port explicitly. If the saved address includes `:1883`, replace or remove it.
-3. While the MQTT settings list is open, type `mqtt ca` in USB serial and paste the CA certificate in PEM format, including the `BEGIN CERTIFICATE` and `END CERTIFICATE` lines. The firmware saves the certificate when it receives the final line.
+3. While the MQTT settings list is open, paste the CA certificate into USB serial, including the `BEGIN CERTIFICATE` and `END CERTIFICATE` lines. You can also type `mqtt ca` first to get a prompt. The firmware saves the certificate when it receives the final line.
 4. Enable **SSL** and **Publishing**. The client waits for a synchronized clock, verifies the broker certificate, and shows **Connected (SSL)** once connected. The SSL setting and CA survive reboot.
 
 Select **Publishing** to enable it. The device remembers the settings and publishes in the background after Wi-Fi connects. It publishes valid readings on broker connect and every 30 seconds, with retained messages at QoS 1.

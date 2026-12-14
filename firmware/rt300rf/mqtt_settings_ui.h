@@ -5,7 +5,7 @@
 
 namespace mqtt_settings_ui {
 namespace {
-enum Row : uint8_t { Publishing, Broker, Ssl, Prefix, Username, Password, Back };
+enum Row : uint8_t { Publishing, Broker, Ssl, Prefix, Username, Password, Back, DeviceId };
 RotaryTextEditor editor;
 const char* error = nullptr;
 Row row = Publishing;
@@ -36,7 +36,7 @@ void startEdit()
         case Broker:
             value = brokerAddress();
             limit = sizeof(settings.uri) - sizeof("mqtt://");
-            alphabet = "0123456789.:abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-[]";
+            alphabet = "0123456789.:abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-[] ";
             break;
         case Prefix:
             value = settings.prefix;
@@ -61,13 +61,17 @@ const char* saveEdit(const char* edit)
 {
     auto updated = thermostat_mqtt::settings;
     switch (row) {
-        case Broker:
-            snprintf(updated.uri, sizeof(updated.uri), "mqtt://%.*s",
-                     static_cast<int>(sizeof(updated.uri) - sizeof("mqtt://")), edit);
+        case Broker: {
+            size_t length = strlen(edit);
+            while (length > 0 && strchr(" \t\r\n\v\f", edit[length - 1])) {
+                --length;
+            }
+            snprintf(updated.uri, sizeof(updated.uri), "mqtt://%.*s", static_cast<int>(length), edit);
             if (!thermostat_mqtt::validUri(updated.uri)) {
                 return "Enter a host or IP, optionally followed by :port";
             }
             break;
+        }
         case Prefix:
             if (!thermostat_mqtt::validPrefix(edit)) {
                 return "Use a prefix without leading or trailing slashes";
@@ -90,11 +94,11 @@ void drawSetting(const Row item, const int16_t y, const char* label, const char*
 {
     const bool selected = item == row;
     const uint16_t bg = selected ? TFT_CYAN : kUiCard;
-    gSubPageGfx.fillRoundRect(8, y, gSubPageGfx.width() - 16, 16, 4, bg);
+    gSubPageGfx.fillRoundRect(8, y, gSubPageGfx.width() - 16, 14, 4, bg);
     gSubPageGfx.setTextColor(selected ? TFT_BLACK : TFT_WHITE, bg);
-    gSubPageGfx.drawString(label, 14, y + 5, 1);
+    gSubPageGfx.drawString(label, 14, y + 3, 1);
     const String text(value);
-    gSubPageGfx.drawString(text.length() > 31 ? text.substring(0, 28) + "..." : text, 114, y + 5, 1);
+    gSubPageGfx.drawString(text.length() > 31 ? text.substring(0, 28) + "..." : text, 114, y + 3, 1);
 }
 }  // namespace
 
@@ -161,13 +165,15 @@ void draw()
     const auto& settings = thermostat_mqtt::settings;
     drawPageHeader("MQTT Settings");
     drawSetting(Publishing, 27, "Publishing", settings.enabled ? "Enabled" : "Disabled");
-    drawSetting(Broker, 44, "Broker", settings.uri[0] ? brokerAddress() : "Not configured");
-    drawSetting(Ssl, 61, "SSL", thermostat_mqtt::tlsEnabled ? "Enabled" : "Disabled");
-    drawSetting(Prefix, 78, "Topic prefix", thermostat_mqtt::topicPrefix());
-    drawSetting(Username, 95, "Username", settings.username[0] ? settings.username : "None");
-    drawSetting(Password, 112, "Password", settings.password[0] ? "Set" : "None");
+    drawSetting(Broker, 42, "Broker", settings.uri[0] ? brokerAddress() : "Not configured");
+    drawSetting(Ssl, 57, "SSL", thermostat_mqtt::tlsEnabled ? "Enabled" : "Disabled");
+    drawSetting(Prefix, 72, "Topic prefix", thermostat_mqtt::topicPrefix());
+    drawSetting(Username, 87, "Username", settings.username[0] ? settings.username : "None");
+    drawSetting(Password, 102, "Password", settings.password[0] ? "Set" : "None");
+    const char* deviceId = thermostat_mqtt::deviceId;
+    drawSetting(DeviceId, 117, "Device ID", deviceId[0] ? deviceId : "Unavailable");
     gSubPageGfx.setTextColor(error ? TFT_ORANGE : TFT_CYAN, kUiBg);
-    gSubPageGfx.drawString(error ? error : thermostat_mqtt::status(), 10, 131, 2);
+    gSubPageGfx.drawString(error ? error : thermostat_mqtt::status(), 10, 135, 2);
     drawPageFooter("TURN=select  BOOT=edit  USER=back", row == Back);
 }
 }  // namespace mqtt_settings_ui

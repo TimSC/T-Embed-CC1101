@@ -1009,6 +1009,8 @@ void enterSystemSleepNow()
 
 void setup()
 {
+    // A pasted MQTT CA certificate can arrive in a single burst.
+    Serial.setRxBufferSize(4096);
     Serial.begin(115200);
     delay(400);
     Serial.println();

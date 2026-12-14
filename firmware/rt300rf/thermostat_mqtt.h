@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdlib>
+#include <esp_mac.h>
 #include <mqtt_client.h>
 #include <mbedtls/x509_crt.h>
 #include "time_sync.h"
@@ -15,6 +16,7 @@ constexpr char kPrefsKey[] = "thermoMqtt";
 constexpr char kTlsKey[] = "mqttTls";
 constexpr char kCaKey[] = "mqttCa";
 constexpr size_t kMaxCaLength = 3500;
+constexpr char kCaBegin[] = "-----BEGIN CERTIFICATE-----";
 constexpr uint32_t kPublishMs = 30000;
 constexpr uint32_t kStartRetryMs = 5000;
 constexpr uint32_t kRetireMs = 1500;
@@ -58,6 +60,7 @@ String activeBrokerCa;
 String caInput;
 char secureUri[sizeof(Settings::uri) + 1]{};
 char defaultPrefix[32]{};
+char deviceId[sizeof("ESP32_000000")]{};
 char temperatureTopic[80]{};
 char humidityTopic[80]{};
 char availabilityTopic[80]{};
@@ -260,12 +263,16 @@ void handleCaLine(const char* text)
     if (!text[0]) {
         return;
     }
-    if (!caInput.length() && strcmp(text, "-----BEGIN CERTIFICATE-----") != 0) {
+    const bool firstLine = !caInput.length();
+    if (firstLine && strcmp(text, kCaBegin) != 0) {
         Serial.println(F("[MQTT] Paste the CA certificate in PEM format."));
         return;
     }
     if (caInput.length() + strlen(text) + 1 > kMaxCaLength || !caInput.concat(text) || !caInput.concat('\n')) {
         Serial.println(F("[MQTT] Certificate too large or out of memory. Use mqtt ca to try again."));
+    } else if (firstLine) {
+        Serial.println(F("[MQTT] PEM header received. Waiting for END CERTIFICATE."));
+        return;
     } else if (strcmp(text, "-----END CERTIFICATE-----") != 0) {
         return;
     } else {
@@ -304,7 +311,11 @@ void handleLine(const char* text)
         return;
     }
     if (input == Input::Command) {
-        if (strcmp(text, "mqtt setup") == 0) {
+        if (strcmp(text, kCaBegin) == 0) {
+            caInput = String();
+            input = Input::Ca;
+            handleCaLine(text);
+        } else if (strcmp(text, "mqtt setup") == 0) {
             draft = {};
             input = Input::Uri;
             Serial.println(F("[MQTT] Enter broker URI (mqtt://host:1883), or mqtt cancel."));
@@ -359,6 +370,12 @@ void handleLine(const char* text)
 
 void begin()
 {
+    uint8_t mac[6]{};
+    if (esp_read_mac(mac, ESP_MAC_WIFI_STA) == ESP_OK) {
+        // Match the bundled ESP-MQTT client's default ID, including letter case.
+        snprintf(deviceId, sizeof(deviceId), "ESP32_%02x%02X%02X",
+                 static_cast<unsigned>(mac[3]), static_cast<unsigned>(mac[4]), static_cast<unsigned>(mac[5]));
+    }
     snprintf(defaultPrefix, sizeof(defaultPrefix), "thermostat/%012llx",
              static_cast<unsigned long long>(ESP.getEfuseMac()));
     if (gPrefsReady) {
