@@ -1,5 +1,7 @@
 # MQTT readings
 
+The thermostat firmware supports only **MQTT 3.1.1**.
+
 Open **Thermostat**, press the dial for **Thermostat Settings**, then select **MQTT settings**. The **Broker**, **Topic prefix**, **Username**, and **Password** rows open editors. Enter the broker hostname or IP address, optionally followed by a port, for example `192.168.1.50:1883`. The firmware uses plain MQTT on port 1883 by default.
 
 Turn the dial to change a character, press **BOOT** to move forward, and press **USER** to move back. Hold **BOOT** for two seconds to save the field. Hold **USER** for two seconds to erase from the cursor to the end. Press **USER** at the first character to cancel the edit. The password editor masks characters outside the cursor. Leave the prefix blank to use the device-specific prefix, and leave the username and password blank if the broker allows anonymous connections.

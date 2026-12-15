@@ -4,6 +4,8 @@ This firmware turns a LilyGO **T-Embed-CC1101** and an external **SHT41** sensor
 
 Note that there may be variants or revisions that this firmware doesn't support. This project is mainly aimed at hobbyists that are not afraid to do some tinkering. Compatibility is not guaranteed.
 
+![T-Embed Salus thermostat](thermostat-device.jpg)
+
 ## Hardware
 
 - LilyGO T-Embed-CC1101 with ESP32-S3.
@@ -83,6 +85,8 @@ If the budget is full, the thermostat holds only the latest requested heat state
 | [`SalusRT300RF.md`](SalusRT300RF.md) | Protocol findings and receiver diagnostics |
 
 ## Wi-Fi
+
+The ESP32-S3 supports **2.4 GHz Wi-Fi only** (802.11 b/g/n). If you use a dual-band router, make sure the 2.4 GHz band is enabled.
 
 From the thermostat, press the dial for **Thermostat Settings** and select **WiFi settings** to see the current connection status, network, IP address, and signal strength. Choose **Connect to network** to scan and open **Select Network**. Turn the dial to highlight your network and press it to select. For a secured network, turn the dial to cycle through spaces, lowercase and uppercase letters, digits, and symbols. Press **BOOT** to move forward or **USER** to move back. **USER** on the first character returns to the network list. The screen shows the password with the current character underlined. Hold **BOOT** for two seconds to finish. Spaces at the end are trimmed. Open networks go straight to the profile picker. Select one of the two slots and press the dial to save it in ESP32 Preferences.
 
