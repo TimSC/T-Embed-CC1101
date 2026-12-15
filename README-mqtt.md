@@ -13,7 +13,7 @@ USB setup is still available while the MQTT settings list is open. Type `mqtt se
 3. While the MQTT settings list is open, paste the CA certificate into USB serial, including the `BEGIN CERTIFICATE` and `END CERTIFICATE` lines. You can also type `mqtt ca` first to get a prompt. The firmware saves the certificate when it receives the final line.
 4. Enable **SSL** and **Publishing**. The client waits for a synchronized clock, verifies the broker certificate, and shows **Connected (SSL)** once connected. The SSL setting and CA survive reboot.
 
-Select **Publishing** to enable it. The device remembers the settings and publishes in the background after Wi-Fi connects. It publishes valid readings on broker connect and every 30 seconds, with retained messages at QoS 1.
+Select **Publishing** to enable it. The device remembers the settings and publishes in the background after Wi-Fi connects. It publishes valid readings on each broker connection, then checks them every 30 seconds. Temperature and humidity publish independently only when their one-decimal values change. Messages are retained at QoS 1.
 
 | Topic relative to the prefix | Payload |
 | --- | --- |
@@ -24,7 +24,7 @@ Select **Publishing** to enable it. The device remembers the settings and publis
 | `target` | Retained thermostat setpoint in °C, for example `21.5` |
 | `target/set` | Publish a setpoint in °C when the thermostat is connected. Leave retain off. |
 
-Subscribe to `<prefix>/#` to see all topics. Use availability to check whether the retained readings are current. The heating topic updates when the transmitted state changes. It has no retained value until the first successful transmission after boot. Boiler operation requires separate receiver feedback.
+Subscribe to `<prefix>/#` to see all topics. Availability indicates whether readings are valid. Unchanged readings have no periodic refresh. The heating topic updates when the transmitted state changes. It has no retained value until the first successful transmission after boot. Boiler operation requires separate receiver feedback.
 
 MQTT setpoints use the same 5–35 °C range and 0.5 °C steps as the dial. Values within range are rounded to the nearest step, then saved and published on `target`. Changing the setpoint with the dial also updates `target` when the edit is committed. The thermostat ignores retained commands replayed at subscription time.
 

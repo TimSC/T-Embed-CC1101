@@ -17,7 +17,7 @@ constexpr char kTlsKey[] = "mqttTls";
 constexpr char kCaKey[] = "mqttCa";
 constexpr size_t kMaxCaLength = 3500;
 constexpr char kCaBegin[] = "-----BEGIN CERTIFICATE-----";
-constexpr uint32_t kPublishMs = 30000;
+constexpr uint32_t kReadingCheckMs = 30000;
 constexpr uint32_t kStartRetryMs = 5000;
 constexpr uint32_t kRetireMs = 1500;
 
@@ -29,9 +29,15 @@ struct Settings {
     uint8_t enabled;
 };
 
+struct ReadingPayload {
+    char text[16]{};
+};
+
 struct PublishedState {
     uint32_t session = 0;
-    uint32_t readingsMs = 0;
+    uint32_t lastCheckMs = 0;
+    ReadingPayload temperature;
+    ReadingPayload humidity;
     uint16_t target = 0;
     HeatSignal heat = HeatSignal::Unknown;
     bool readingsSent = false;
@@ -145,14 +151,29 @@ void onEvent(void*, esp_event_base_t, int32_t eventId, void* data)
 
 int enqueue(const char* topic, const char* payload)
 {
-    return esp_mqtt_client_enqueue(client, topic, payload, 0, 1, true, true);
+    const int id = esp_mqtt_client_enqueue(client, topic, payload, 0, 1, true, true);
+    if (id >= 0) {
+        Serial.printf("[MQTT] Queued %s id=%d.\n", topic, id);
+    } else {
+        Serial.printf("[MQTT] Failed to queue %s (%d).\n", topic, id);
+    }
+    return id;
 }
 
-bool enqueueReading(const char* topic, const float value)
+bool enqueueReading(const char* topic, const float value, ReadingPayload* previous = nullptr)
 {
-    char payload[16];
-    snprintf(payload, sizeof(payload), "%.1f", value);
-    return enqueue(topic, payload) >= 0;
+    ReadingPayload payload;
+    snprintf(payload.text, sizeof(payload.text), "%.1f", value);
+    if (previous && strcmp(previous->text, payload.text) == 0) {
+        return true;
+    }
+    if (enqueue(topic, payload.text) < 0) {
+        return false;
+    }
+    if (previous) {
+        *previous = payload;
+    }
+    return true;
 }
 
 bool startClient()
@@ -428,8 +449,17 @@ void tick(const float temperature, const float humidity, const bool valid, const
     const bool targetDue = !published.targetSent || target != published.target;
     const bool heatDue = !published.heatSent || heat != published.heat;
     const bool availabilityDue = !published.readingsSent || valid != published.readingsAvailable;
-    const bool readingsDue = availabilityDue || (valid && now - published.readingsMs >= kPublishMs);
-    if ((!targetDue && !heatDue && !readingsDue) || esp_mqtt_client_get_outbox_size(client) != 0) {
+    const bool readingsDue = availabilityDue || (valid && now - published.lastCheckMs >= kReadingCheckMs);
+    if (!targetDue && !heatDue && !readingsDue) {
+        return;
+    }
+    static uint32_t lastBlockedMs = 0;
+    const int pending = esp_mqtt_client_get_outbox_size(client);
+    if (pending != 0) {
+        if (now - lastBlockedMs >= kReadingCheckMs) {
+            Serial.printf("[MQTT] Publish waiting for outbox (%d bytes).\n", pending);
+            lastBlockedMs = now;
+        }
         return;
     }
 
@@ -448,7 +478,8 @@ void tick(const float temperature, const float humidity, const bool valid, const
     if (!readingsDue) {
         return;
     }
-    if (valid && (!enqueueReading(temperatureTopic, temperature) || !enqueueReading(humidityTopic, humidity))) {
+    if (valid && (!enqueueReading(temperatureTopic, temperature, &published.temperature) ||
+                  !enqueueReading(humidityTopic, humidity, &published.humidity))) {
         return;
     }
     if (availabilityDue && enqueue(availabilityTopic, valid ? "online" : "offline") < 0) {
@@ -456,7 +487,7 @@ void tick(const float temperature, const float humidity, const bool valid, const
     }
     published.readingsSent = true;
     published.readingsAvailable = valid;
-    published.readingsMs = now;
+    published.lastCheckMs = now;
 }
 
 const char* status()
